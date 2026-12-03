@@ -119,6 +119,26 @@ begin
   Result := WaitUntilClosed(SetupMessage(msgSetupAppRunningError));
 end;
 
+{ Update mode: the updater has exited, so start NexPanel again - after a failed or cancelled
+  install too, then the previous version. In the tray only: the update ran in the background. }
+procedure DeinitializeSetup;
+var
+  Exe: String;
+  Code: Integer;
+begin
+  if not IsNexPanelUpdate then
+    Exit;
+  try
+    Exe := ExpandConstant('{app}\nexpanel.exe');
+  except
+    { The app constant is unknown when setup stopped during initialization (NexPanel still running). }
+    Exit;
+  end;
+  if FileExists(Exe) and not CheckForMutexes(AppMutexName) then
+    if not Exec(Exe, '--background', ExtractFileDir(Exe), SW_SHOWNORMAL, ewNoWait, Code) then
+      Log('NexPanel konnte nicht gestartet werden: ' + SysErrorMessage(Code));
+end;
+
 function InitializeUninstall: Boolean;
 begin
   Result := WaitUntilClosed(SetupMessage(msgUninstallAppRunningError));
