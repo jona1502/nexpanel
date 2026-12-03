@@ -1170,6 +1170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 a.set_settings_error(s.error.into());
+                a.set_autostart_hint(s.autostart_hint.into());
                 a.set_settings_blocked(s.blocked);
                 a.set_settings_ready(true);
             }

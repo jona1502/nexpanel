@@ -12,6 +12,8 @@ pub struct Snapshot {
     pub config: Config,
     pub error: String,
     pub blocked: bool,
+    /// Shown below the autostart toggle; empty when there is nothing to explain.
+    pub autostart_hint: String,
 }
 pub fn spawn() -> (
     Sender<Command>,
@@ -38,8 +40,12 @@ fn spawn_with_path(
         let mut blocked = loaded.is_err();
         let mut error=loaded.as_ref().err().map(|e|format!("Einstellungen nicht geladen: {e}. Datei bleibt erhalten. Zum Ersetzen zurücksetzen.")).unwrap_or_default();
         let mut current = loaded.unwrap_or_default();
-        match platform::read_autostart() {
-            Ok(v) => current.autostart = v,
+        let mut hint = "";
+        match platform::read_autostart_state() {
+            Ok(state) => {
+                current.autostart = state.is_on();
+                hint = autostart_hint(state);
+            }
             Err(e) => {
                 error.push_str(&format!(" Autostart nicht lesbar: {e}"));
             }
@@ -53,6 +59,7 @@ fn spawn_with_path(
             config: current.clone(),
             error,
             blocked,
+            autostart_hint: hint.into(),
         });
         let mut last_failure = None;
         while let Ok(cmd) = rx.recv() {
@@ -71,6 +78,7 @@ fn spawn_with_path(
                     error: "Speichern gesperrt: beschädigte Datei erst ausdrücklich zurücksetzen."
                         .into(),
                     blocked,
+                    autostart_hint: hint.into(),
                 });
                 continue;
             }
@@ -78,6 +86,7 @@ fn spawn_with_path(
                 next.autostart = current.autostart;
             }
             let changed = next.autostart != current.autostart;
+            let mut next_hint = hint;
             let result = (|| {
                 let previous = if changed {
                     Some(platform::autostart_value()?)
@@ -86,8 +95,11 @@ fn spawn_with_path(
                 };
                 if changed {
                     platform::write_autostart(next.autostart)?;
-                    next.autostart =
-                        applied_autostart(next.autostart, platform::read_autostart_state());
+                    let state = platform::read_autostart_state();
+                    if let Ok(state) = &state {
+                        next_hint = autostart_hint(*state);
+                    }
+                    next.autostart = applied_autostart(next.autostart, state);
                 }
                 let p = path
                     .as_ref()
@@ -110,6 +122,7 @@ fn spawn_with_path(
             let error = match result {
                 Ok(()) => {
                     current = next;
+                    hint = next_hint;
                     blocked = false;
                     String::new()
                 }
@@ -127,6 +140,7 @@ fn spawn_with_path(
                 config: current.clone(),
                 error,
                 blocked,
+                autostart_hint: hint.into(),
             });
         }
         last_failure.map_or(Ok(()), Err)
@@ -138,6 +152,15 @@ fn spawn_with_path(
 /// toggle matches `read_autostart` (a Task Manager block keeps it off).
 fn applied_autostart(requested: bool, state: std::io::Result<platform::AutostartState>) -> bool {
     state.map_or(requested, platform::AutostartState::is_on)
+}
+/// NexPanel never overrides the user's Task Manager choice; it only points to it.
+fn autostart_hint(state: platform::AutostartState) -> &'static str {
+    match state {
+        platform::AutostartState::DisabledInTaskManager => {
+            "Autostart ist im Task-Manager deaktiviert. Dort unter „Autostart-Apps“ wieder aktivieren."
+        }
+        _ => "",
+    }
 }
 fn may_save(blocked: bool, reset: bool) -> bool {
     !blocked || reset
@@ -217,6 +240,13 @@ mod tests {
         // Unreadable after a successful write: keep what was requested.
         assert!(applied_autostart(true, Err(std::io::Error::other("x"))));
         assert!(!applied_autostart(false, Err(std::io::Error::other("x"))));
+    }
+    #[test]
+    fn hint_only_when_task_manager_blocks_autostart() {
+        use platform::AutostartState::*;
+        assert!(autostart_hint(DisabledInTaskManager).contains("Task-Manager"));
+        assert_eq!(autostart_hint(On), "");
+        assert_eq!(autostart_hint(Off), "");
     }
     #[test]
     fn damaged_config_requires_explicit_reset() {

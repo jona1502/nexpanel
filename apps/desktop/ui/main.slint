@@ -100,6 +100,7 @@ export component MainWindow inherits Window {
  in-out property<bool> focus-close:true;
  in-out property<bool> linked:false;
  in-out property<bool> autostart:false;
+ in property<string> autostart-hint;
  in-out property<bool> auto-update-check:true;
  // Update state, see `update::machine::State::code` and `ErrorKind::code`.
  in property<int> update-state:0;
@@ -302,6 +303,7 @@ export component MainWindow inherits Window {
  CheckBox{text:"Bei Fokusverlust ausblenden";checked:root.focus-close;enabled:root.settings-ready;toggled=>{root.focus-close=self.checked;root.save-settings();}}
  CheckBox{text:"Displayhelligkeit koppeln";checked:root.linked;enabled:root.settings-ready;toggled=>{root.linked=self.checked;root.save-settings();}}
  CheckBox{text:"Mit Windows starten (im Tray)";checked:root.autostart;enabled:root.settings-ready;toggled=>{root.autostart=self.checked;root.save-settings();}}
+ if root.autostart-hint!="": Hint{text:root.autostart-hint;color:#ffbc91;font-size:11px;}
  }}
  Card{VerticalLayout{padding:14px;spacing:12px;
  Hint{text:"NEXSEARCH-HOTKEY";}
