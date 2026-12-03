@@ -5,7 +5,7 @@
 use super::{
     machine::{ErrorKind, UpdateError},
     release::{
-        MAX_HASH_BYTES, MAX_LIST_BYTES, MAX_PACKAGE_BYTES, RELEASES_API_URL, Release,
+        Asset, MAX_HASH_BYTES, MAX_LIST_BYTES, MAX_PACKAGE_BYTES, RELEASES_API_URL, Release,
         parse_releases, select_update,
     },
     sha256,
@@ -92,6 +92,57 @@ fn bad_package(detail: impl Into<String>) -> UpdateError {
     UpdateError::new(ErrorKind::BadPackage, detail)
 }
 
+fn looks_like_exe(data: &[u8]) -> bool {
+    data.len() >= 1024 && &data[..2] == b"MZ"
+}
+
+/// Refuses releases that are not newer than `current` or announce an oversized `asset`,
+/// before anything is downloaded.
+fn check_release(current: &Version, release: &Release, asset: &Asset) -> Result<(), UpdateError> {
+    if release.version <= *current {
+        return Err(UpdateError::new(
+            ErrorKind::VersionMismatch,
+            format!("{} ist nicht neuer als {current}", release.version),
+        ));
+    }
+    if asset.size > MAX_PACKAGE_BYTES {
+        return Err(UpdateError::new(
+            ErrorKind::TooLarge,
+            "Paket größer als erlaubt",
+        ));
+    }
+    Ok(())
+}
+
+/// Downloads `asset` and checks it against the SHA-256 that `hash_asset` lists for exactly
+/// this file name. The hash is fetched first.
+fn fetch_verified(
+    transport: &dyn Transport,
+    asset: &Asset,
+    hash_asset: &Asset,
+    progress: &mut dyn FnMut(Stage) -> bool,
+) -> Result<Vec<u8>, UpdateError> {
+    let hash_text = transport.fetch(&hash_asset.url, MAX_HASH_BYTES, &mut |_, _| true)?;
+    let hash_text = String::from_utf8(hash_text)
+        .map_err(|_| UpdateError::new(ErrorKind::HashMismatch, "Prüfsummendatei ist kein UTF-8"))?;
+    let expected = sha256::parse_sha256_file(&hash_text, &asset.name)
+        .map_err(|e| UpdateError::new(ErrorKind::HashMismatch, e))?;
+
+    let data = transport.fetch(&asset.url, MAX_PACKAGE_BYTES, &mut |done, total| {
+        progress(Stage::Downloading { done, total })
+    })?;
+    if !progress(Stage::Verifying) {
+        return Err(TransportError::Cancelled.into());
+    }
+    if sha256::digest(&data) != expected {
+        return Err(UpdateError::new(
+            ErrorKind::HashMismatch,
+            "SHA256 des Downloads stimmt nicht mit der Prüfsumme überein",
+        ));
+    }
+    Ok(data)
+}
+
 /// Downloads `release`, checks the SHA-256 from the release's `.sha256` asset, unpacks the
 /// allowed files and checks that `VERSION.txt` names the release version. `progress` returns
 /// `false` to abort.
@@ -104,36 +155,8 @@ pub fn download_package(
     release: &Release,
     progress: &mut dyn FnMut(Stage) -> bool,
 ) -> Result<Package, UpdateError> {
-    if release.version <= *current {
-        return Err(UpdateError::new(
-            ErrorKind::VersionMismatch,
-            format!("{} ist nicht neuer als {current}", release.version),
-        ));
-    }
-    if release.zip.size > MAX_PACKAGE_BYTES {
-        return Err(UpdateError::new(
-            ErrorKind::TooLarge,
-            "Paket größer als erlaubt",
-        ));
-    }
-    let hash_text = transport.fetch(&release.sha256.url, MAX_HASH_BYTES, &mut |_, _| true)?;
-    let hash_text = String::from_utf8(hash_text)
-        .map_err(|_| UpdateError::new(ErrorKind::HashMismatch, "Prüfsummendatei ist kein UTF-8"))?;
-    let expected = sha256::parse_sha256_file(&hash_text, &release.zip.name)
-        .map_err(|e| UpdateError::new(ErrorKind::HashMismatch, e))?;
-
-    let archive = transport.fetch(&release.zip.url, MAX_PACKAGE_BYTES, &mut |done, total| {
-        progress(Stage::Downloading { done, total })
-    })?;
-    if !progress(Stage::Verifying) {
-        return Err(TransportError::Cancelled.into());
-    }
-    if sha256::digest(&archive) != expected {
-        return Err(UpdateError::new(
-            ErrorKind::HashMismatch,
-            "SHA256 des Downloads stimmt nicht mit der Prüfsumme überein",
-        ));
-    }
+    check_release(current, release, &release.zip)?;
+    let archive = fetch_verified(transport, &release.zip, &release.sha256, progress)?;
 
     let optional: Vec<&str> = PACKAGE_FILES
         .iter()
@@ -163,7 +186,7 @@ pub fn download_package(
         .find(|(name, _)| name == EXE_NAME)
         .map(|(_, data)| data.as_slice())
         .ok_or_else(|| bad_package("nexpanel.exe fehlt"))?;
-    if exe.len() < 1024 || &exe[..2] != b"MZ" {
+    if !looks_like_exe(exe) {
         return Err(bad_package(
             "nexpanel.exe ist keine ausführbare Windows-Datei",
         ));
