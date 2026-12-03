@@ -86,6 +86,8 @@ fn spawn_with_path(
                 };
                 if changed {
                     platform::write_autostart(next.autostart)?;
+                    next.autostart =
+                        applied_autostart(next.autostart, platform::read_autostart_state());
                 }
                 let p = path
                     .as_ref()
@@ -132,6 +134,11 @@ fn spawn_with_path(
     (tx, srx, worker)
 }
 
+/// Autostart value to keep after writing the Run value: what Windows will actually do, so the
+/// toggle matches `read_autostart` (a Task Manager block keeps it off).
+fn applied_autostart(requested: bool, state: std::io::Result<platform::AutostartState>) -> bool {
+    state.map_or(requested, platform::AutostartState::is_on)
+}
 fn may_save(blocked: bool, reset: bool) -> bool {
     !blocked || reset
 }
@@ -199,6 +206,17 @@ mod tests {
             b"damaged configuration"
         );
         assert_eq!(config::load(&path).unwrap(), Config::default());
+    }
+    #[test]
+    fn toggle_follows_effective_autostart_after_write() {
+        use platform::AutostartState::*;
+        assert!(applied_autostart(true, Ok(On)));
+        // Task Manager still blocks it: the toggle must not claim it is active.
+        assert!(!applied_autostart(true, Ok(DisabledInTaskManager)));
+        assert!(!applied_autostart(false, Ok(Off)));
+        // Unreadable after a successful write: keep what was requested.
+        assert!(applied_autostart(true, Err(std::io::Error::other("x"))));
+        assert!(!applied_autostart(false, Err(std::io::Error::other("x"))));
     }
     #[test]
     fn damaged_config_requires_explicit_reset() {
