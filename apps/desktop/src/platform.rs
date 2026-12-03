@@ -234,6 +234,37 @@ pub fn alarm() {}
 pub fn startup_approved_enabled(data: &[u8]) -> bool {
     data.first().is_none_or(|b| b % 2 == 0)
 }
+/// Effective autostart as Windows will handle it at the next logon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartState {
+    /// No Run value for this exe (missing, empty or pointing elsewhere).
+    Off,
+    On,
+    /// Our Run value exists, but the user disabled it in Task Manager.
+    DisabledInTaskManager,
+}
+impl AutostartState {
+    pub fn is_on(self) -> bool {
+        self == Self::On
+    }
+}
+/// `run_value`: the `NexPanel` Run value, `approved`: its `StartupApproved\Run` data.
+pub fn autostart_state(
+    run_value: Option<&str>,
+    exe: &str,
+    approved: Option<&[u8]>,
+) -> AutostartState {
+    match run_value {
+        Some(v) if autostart_matches(v, exe) => {
+            if approved.is_none_or(startup_approved_enabled) {
+                AutostartState::On
+            } else {
+                AutostartState::DisabledInTaskManager
+            }
+        }
+        _ => AutostartState::Off,
+    }
+}
 #[cfg(windows)]
 const STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
@@ -257,7 +288,7 @@ fn startup_approved_data() -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 #[cfg(windows)]
-pub fn read_autostart() -> std::io::Result<bool> {
+pub fn read_autostart_state() -> std::io::Result<AutostartState> {
     use winreg::{
         RegKey,
         enums::{HKEY_CURRENT_USER, KEY_READ},
@@ -266,16 +297,24 @@ pub fn read_autostart() -> std::io::Result<bool> {
         .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
     {
         Ok(k) => k,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AutostartState::Off),
         Err(e) => return Err(e),
     };
-    match key.get_value::<String, _>("NexPanel") {
-        Ok(v) if v.trim().is_empty() => Ok(false),
-        Ok(v) if !autostart_matches(&v, &std::env::current_exe()?.to_string_lossy()) => Ok(false),
-        Ok(_) => Ok(startup_approved_data()?.is_none_or(|d| startup_approved_enabled(&d))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+    let value = match key.get_value::<String, _>("NexPanel") {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AutostartState::Off),
+        Err(e) => return Err(e),
+    };
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_string_lossy();
+    if !autostart_matches(&value, &exe) {
+        return Ok(AutostartState::Off);
     }
+    let approved = startup_approved_data()?;
+    Ok(autostart_state(Some(&value), &exe, approved.as_deref()))
+}
+pub fn read_autostart() -> std::io::Result<bool> {
+    read_autostart_state().map(AutostartState::is_on)
 }
 #[cfg(windows)]
 pub fn write_autostart(enabled: bool) -> std::io::Result<()> {
@@ -367,8 +406,8 @@ pub fn report_shutdown_error(error: &str) {
     eprintln!("{error}");
 }
 #[cfg(not(windows))]
-pub fn read_autostart() -> std::io::Result<bool> {
-    Ok(false)
+pub fn read_autostart_state() -> std::io::Result<AutostartState> {
+    Ok(AutostartState::Off)
 }
 #[cfg(not(windows))]
 pub fn write_autostart(_: bool) -> std::io::Result<()> {
@@ -628,6 +667,27 @@ mod tests {
         assert!(!autostart_matches(&format!(r#""{exe}""#), exe));
         assert!(!autostart_matches(&format!("{exe} --background"), exe));
         assert!(!autostart_matches("", exe));
+    }
+    #[test]
+    fn autostart_state_combines_run_value_and_task_manager() {
+        use AutostartState::*;
+        let exe = r"C:\Users\a\AppData\Local\NexPanel\bin\nexpanel.exe";
+        let own = autostart_command(exe);
+        let other = autostart_command(r"C:\old\nexpanel.exe");
+        let enabled: &[u8] = &[0x02, 0, 0, 0];
+        let disabled: &[u8] = &[0x03, 0, 0, 0];
+        assert_eq!(autostart_state(None, exe, None), Off);
+        assert_eq!(autostart_state(Some(""), exe, None), Off);
+        assert_eq!(autostart_state(Some(&other), exe, Some(disabled)), Off);
+        assert_eq!(autostart_state(Some(&own), exe, None), On);
+        assert_eq!(autostart_state(Some(&own), exe, Some(enabled)), On);
+        assert_eq!(
+            autostart_state(Some(&own), exe, Some(disabled)),
+            DisabledInTaskManager
+        );
+        assert!(On.is_on());
+        assert!(!DisabledInTaskManager.is_on());
+        assert!(!Off.is_on());
     }
     #[test]
     fn disabling_removes_only_own_run_value() {
