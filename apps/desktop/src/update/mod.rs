@@ -7,6 +7,7 @@ pub mod machine;
 pub mod net;
 pub mod release;
 pub mod schedule;
+pub mod setup;
 pub mod sha256;
 pub mod version;
 #[cfg(windows)]
