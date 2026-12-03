@@ -33,8 +33,8 @@ UninstallDisplayIcon={app}\nexpanel.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-; Single-instance mutex of the app: setup asks to close a running NexPanel instead of failing.
-AppMutex=Local\NexPanel.Panel
+; No AppMutex: the single-instance mutex is checked in InitializeSetup/InitializeUninstall
+; below, so an update started by the app can wait for it to exit (see IsNexPanelUpdate).
 CloseApplications=yes
 RestartApplications=no
 
@@ -68,6 +68,62 @@ Type: files; Name: "{app}\*.new"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+const
+  { Single-instance mutex of the app (apps/desktop/src/platform.rs). }
+  AppMutexName = 'Local\NexPanel.Panel';
+  { Passed by the auto-updater (apps/desktop/src/update/setup.rs). }
+  UpdateParam = '/NEXPANELUPDATE';
+  { How long an update waits for the old instance to exit. }
+  UpdateWaitMs = 60000;
+
+function IsNexPanelUpdate: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), UpdateParam) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+{ Same prompt as AppMutex: True once NexPanel is not running, False if the user cancels
+  (with /SUPPRESSMSGBOXES: at once). }
+function WaitUntilClosed(const Message: String): Boolean;
+begin
+  Result := True;
+  while CheckForMutexes(AppMutexName) do
+    if SuppressibleMsgBox(FmtMessage(Message, ['NexPanel']), mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function InitializeSetup: Boolean;
+var
+  Waited: Integer;
+begin
+  { The updater starts this setup and then exits; give it time to release the mutex. }
+  if IsNexPanelUpdate then
+  begin
+    Waited := 0;
+    while CheckForMutexes(AppMutexName) and (Waited < UpdateWaitMs) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+  end;
+  Result := WaitUntilClosed(SetupMessage(msgSetupAppRunningError));
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := WaitUntilClosed(SetupMessage(msgUninstallAppRunningError));
+end;
+
 function JsonEscape(const S: String): String;
 begin
   Result := S;
