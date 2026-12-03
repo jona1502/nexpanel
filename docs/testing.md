@@ -36,6 +36,8 @@ Zustandsmaschine: `apps/desktop/src/popup_state.rs` (tabellengetriebene Unit-Tes
 | M7 | Maustasten vertauscht (Windows-Einstellung) und P2/P3 wiederholen | Wie P2/P3 |
 | M8 | Autostart aktiv, NexPanel läuft; manuell nochmal `nexpanel.exe --background` starten | Zweite Instanz endet still, Panel der laufenden öffnet sich nicht, Log `nexpanel.log` unverändert und intakt |
 | M9 | Run-Wert „NexPanel“ auf alten/falschen Pfad setzen (Testprofil), Einstellungen öffnen | Autostart-Checkbox/Menühäkchen zeigt „aus“; Einschalten schreibt den aktuellen Pfad |
+| M10 | Autostart in NexPanel ein, dann im Task-Manager unter „Autostart-Apps“ NexPanel deaktivieren, NexPanel neu starten | Checkbox/Menühäkchen „aus“, unter der Checkbox der Hinweis „Autostart ist im Task-Manager deaktiviert …“; erneutes Einschalten lässt Checkbox und Hinweis so, `StartupApproved\Run` bleibt unverändert |
+| M11 | Run-Wert „NexPanel“ zeigt auf eine andere exe (z. B. installierte Version), Dev-Build startet und Autostart wird über Tray/NexSearch umgeschaltet | Ausschalten entfernt den fremden Run-Wert nicht |
 
 ## Reproduzieren
 
@@ -295,27 +297,28 @@ Der Launcher indexiert zusätzlich den virtuellen Ordner `shell:AppsFolder` (Sto
 
 ## Auto-Updater
 
-Automatisiert (Unit-Tests, `cargo test`): SemVer inkl. Pre-Releases, Asset-Auswahl, SHA256 (Standardvektoren) und `.sha256`-Format, Zip-Reader (inkl. echtem `Compress-Archive`-Zip, Zip-Slip, Größenlimits, beschädigte Daten), URL-/Host-/Redirect-Regeln, Zustandsmaschine, Prüf-/Download-/Verifikations-Engine und Worker mit Mock-Transport und Mock-Installer (Hash-Fehler, falsche Version, Downgrade, Netzfehler, Abbruch, nicht verwaltete Installation), Austauschlogik mit Rollback in Temp-Ordnern mit Dummy-Dateien, Zeitplan (24 h), Config-Defaults, `--wait-pid`. Netzwerktests gegen GitHub (WinHTTP, Weiterleitung, Größenlimit) sind `#[ignore]`: `cargo test -p nexpanel --lib update::winhttp -- --ignored`.
+Automatisiert (Unit-Tests, `cargo test`): SemVer inkl. Pre-Releases, Asset-Auswahl (Setup + `.sha256` Pflicht, Zip nicht), SHA256 (Standardvektoren) und `.sha256`-Format, URL-/Host-/Redirect-Regeln, Zustandsmaschine, Prüf-/Download-/Verifikations-Engine für das Setup und Worker mit Mock-Transport und Mock-Installer (Hash-Fehler, Prüfsumme für fremden Dateinamen, kein PE-Kopf, Downgrade, Größenlimit, Netzfehler, Abbruch, nicht verwaltete und `install.ps1`-Installation, Startfehler des Setups), Erkennung Setup- vs. `install.ps1`-Installation, Setup-Kommandozeile (inkl. Abgleich von `/NEXPANELUPDATE` mit `installer.iss`), Ablage im Temp-Ordner und Aufräumen in Temp-Ordnern, Zeitplan (24 h), Config-Defaults, `--wait-pid`. Kein Test startet das Setup oder einen Prozess. Netzwerktests gegen GitHub (WinHTTP, Weiterleitung, Größenlimit) sind `#[ignore]`: `cargo test -p nexpanel --lib update::winhttp -- --ignored`.
 
-Nur manuell prüfbar, mit einem echten Test-Release oder lokal nachgebautem Paket. **Nie die produktive Installation dafür verwenden**, sondern eine mit `install.ps1 -InstallDirectory <Testordner> -NoShortcut` angelegte:
+Nur manuell prüfbar, mit einem echten Test-Release. Das Setup installiert immer nach `%LOCALAPPDATA%\NexPanel\bin`: **nie im eigenen Benutzerkonto testen**, sondern in einer VM oder einem eigenen Windows-Testkonto, dort mit dem Setup des Vorgängers installiert:
 
 | Nr. | Aktion | Erwartung |
 |---|---|---|
 | U1 | Einstellungen öffnen | Abschnitt „Updates“ zeigt installierte Version, „Noch nicht geprüft.“ (oder schon das Ergebnis der Startprüfung), Schalter „Automatisch prüfen (täglich)“ an |
 | U2 | „Jetzt prüfen“ ohne neueres Release | „NexPanel ist aktuell.“; `settings.json` enthält ein neues `last_update_check` |
 | U3 | Netzwerk trennen, „Jetzt prüfen“ | Fehlertext „Keine Verbindung zu GitHub.“, kein Hänger, Panel bleibt bedienbar |
-| U4 | Test-Release `vX.Y.Z-test` (neuer, mit zip + sha256) veröffentlichen, „Jetzt prüfen“ | „Version … ist verfügbar.“ und Button „Jetzt aktualisieren“; ohne Klick passiert nichts weiter |
-| U5 | Klick auf „Jetzt aktualisieren“ in einer Testinstallation | Fortschritt, dann Neustart; Panel zeigt die neue Version; im Ordner nur noch die neuen Dateien, `nexpanel.exe.old` verschwindet nach dem Neustart; Autostart-Eintrag und Startmenü-Verknüpfung unverändert |
-| U6 | Zip im Test-Release manipulieren (ein Byte ändern, Prüfsumme unverändert) | „Prüfsumme stimmt nicht überein“, nichts installiert, alte Version läuft |
-| U7 | `VERSION.txt` im Zip abweichend vom Tag | „Die Version im Paket passt nicht zum Release“, nichts installiert |
-| U8 | Testinstallation in einem Ordner ohne Schreibrecht für den Nutzer | „Keine Schreibrechte im Installationsordner.“, Installation unverändert |
-| U9 | Entwicklungs-Build (`target\debug\nexpanel.exe`) starten, prüfen | Prüfen funktioniert; bei Verfügbarkeit Hinweis „nicht mit install.ps1 eingerichtet“, kein Button |
+| U4 | Test-Release `vX.Y.Z-test` (neuer, mit Setup, Zip und je `.sha256`) veröffentlichen, „Jetzt prüfen“ | „Version … ist verfügbar.“ und Button „Jetzt aktualisieren“; ohne Klick passiert nichts weiter |
+| U5 | Klick auf „Jetzt aktualisieren“ in einer Testinstallation | Fortschritt, „Starte Setup …“, NexPanel beendet sich; ohne sichtbares Fenster startet es nach wenigen Sekunden im Tray (Panel bleibt zu), Panel zeigt die neue Version; keine `*.old`/`*.new` im Installationsordner; `%TEMP%\nexpanel-update-*\setup.log` ohne Fehler; Autostart-Eintrag und Startmenü-Verknüpfung unverändert; Microsoft Defender meldet nichts |
+| U6 | Setup im Test-Release austauschen, Prüfsumme unverändert | „Prüfsumme stimmt nicht überein“, kein Setup gestartet, alte Version läuft |
+| U7 | Nach dem Klick NexPanel künstlich am Beenden hindern (z. B. zweite Kopie, die den Mutex hält) | Setup wartet 60 s, bricht dann ohne Änderung ab (`setup.log`); keine Fehlermeldung, kein Hänger |
+| U8 | Installation per `install.ps1` aus dem Zip, prüfen | Prüfen funktioniert; bei Verfügbarkeit Hinweis „Automatische Updates gibt es nur für Installationen mit dem Setup …“, kein Button |
+| U9 | Entwicklungs-Build (`target\debug\nexpanel.exe`) starten, prüfen | Wie U8 |
 | U10 | Schalter „Automatisch prüfen“ aus, App neu starten | Keine Prüfung beim Start (Log `nexpanel.log` ohne „Update:“-Zeilen), Schalter bleibt aus |
 | U11 | `last_update_check` in `settings.json` auf eine Zeit vor mehr als 24 h setzen, Schalter an, App starten | Prüfung beim Start, Zeitstempel aktualisiert; erneuter Start innerhalb von 24 h prüft nicht noch einmal |
 | U12 | Während der Prüfung eine zweite Instanz starten | Wie sonst: öffnet das Panel der laufenden Instanz |
-| U13 | Während des Downloads über das Tray-Menü beenden | Beendet sich innerhalb weniger Sekunden, keine Reste im Installationsordner |
+| U13 | Während des Downloads über das Tray-Menü beenden | Beendet sich innerhalb weniger Sekunden, kein Setup gestartet |
+| U14 | Installation 0.2.x (In-Place-Updater) auf diese Version aktualisieren | Alte Version tauscht per Zip aus und startet die neue mit `--wait-pid`; die neue läuft, `nexpanel.exe.old` verschwindet beim nächsten Start |
 
-Bekannte Grenzen: Neustart nach dem Austausch (`--wait-pid`, Single-Instance-Übergabe) und das Ersetzen der laufenden exe sind nur in einer Testinstallation praktisch prüfbar. Dass eine laufende exe umbenannt und unter dem alten Namen neu angelegt, aber nicht gelöscht werden kann, wurde einmalig mit einer Kopie von `timeout.exe` in einem Temp-Ordner bestätigt. Die Releases sind unsigniert; siehe Sicherheitshinweis in [releasing.md](releasing.md).
+Bekannte Grenzen: Stilles Setup, Warten auf den Mutex und Neustart im Tray sind nur in einer Testumgebung praktisch prüfbar; automatisiert ist nur, dass `installer.iss` mit ISCC kompiliert. Die Releases sind unsigniert; siehe Sicherheitshinweis in [releasing.md](releasing.md).
 
 ## Manuell: Akzentfarben (agent/accent-colors)
 

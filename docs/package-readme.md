@@ -22,7 +22,7 @@ NexPanel danach per Startmenü oder nexpanel.exe öffnen. Tray-Klick schaltet da
 
 ## Updates
 
-Einstellungen → Updates fragt bei GitHub nach neuen Versionen (Standard: beim Start, höchstens einmal in 24 Stunden; abschaltbar mit „Automatisch prüfen“). Installiert wird nur nach Klick auf „Jetzt aktualisieren“ und nur bei einer Installation mit install.ps1; danach startet NexPanel neu. Die Releases sind nicht signiert: Die SHA256-Prüfsumme stammt aus demselben Release und belegt nur einen vollständigen Download, nicht die Herkunft.
+Einstellungen → Updates fragt bei GitHub nach neuen Versionen (Standard: beim Start, höchstens einmal in 24 Stunden; abschaltbar mit „Automatisch prüfen“). Installiert wird nur nach Klick auf „Jetzt aktualisieren“ und nur bei einer Installation mit dem Setup (nexpanel-…-setup.exe): NexPanel lädt das Setup, startet es still und beendet sich; das Setup startet NexPanel danach im Tray neu. Eine Installation mit install.ps1 zeigt neue Versionen nur an; dann das Setup aus dem Release herunterladen und ausführen. Die Releases sind nicht signiert: Die SHA256-Prüfsumme stammt aus demselben Release und belegt nur einen vollständigen Download, nicht die Herkunft.
 
 ## Deinstallation
 

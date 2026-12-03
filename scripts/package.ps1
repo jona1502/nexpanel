@@ -35,7 +35,11 @@ try {
       if ($LASTEXITCODE -ne 0) { throw 'Installer-Build fehlgeschlagen.' }
       $setup = Join-Path $dist "nexpanel-$version-windows-x64-setup.exe"
       if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "Installer fehlt: $setup" }
+      # Gleiches Format wie beim Zip; der Auto-Updater lädt das Setup nur mit passender Prüfsumme.
+      $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+      "$setupHash  $([IO.Path]::GetFileName($setup))" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
       Write-Host "Installer: $setup"
+      Write-Host "SHA256: $setupHash"
     }
   } finally {
     # Nur eigene bekannte Dateien in der frisch erzeugten Stage löschen.

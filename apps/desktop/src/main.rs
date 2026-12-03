@@ -1170,6 +1170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 a.set_settings_error(s.error.into());
+                a.set_autostart_hint(s.autostart_hint.into());
                 a.set_settings_blocked(s.blocked);
                 a.set_settings_ready(true);
             }
@@ -1177,8 +1178,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(snapshot) = rx.try_iter().last() {
                     apply_update(&a, &snapshot);
                     if snapshot.quit {
-                        // The new version is installed and running; leave cleanly so it can
-                        // take over the single-instance mutex.
+                        // The update setup is running and waits for the single-instance mutex;
+                        // leave cleanly so it can replace the files and restart NexPanel.
                         tick_app_command(NexCommand::Quit);
                     }
                 }

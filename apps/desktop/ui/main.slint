@@ -100,6 +100,7 @@ export component MainWindow inherits Window {
  in-out property<bool> focus-close:true;
  in-out property<bool> linked:false;
  in-out property<bool> autostart:false;
+ in property<string> autostart-hint;
  in-out property<bool> auto-update-check:true;
  // Update state, see `update::machine::State::code` and `ErrorKind::code`.
  in property<int> update-state:0;
@@ -126,10 +127,9 @@ export component MainWindow inherits Window {
   root.update-error-kind==4?@tr("Prüfsumme stimmt nicht überein, das Update wurde verworfen."):
   root.update-error-kind==5?@tr("Das Paket ist ungültig, das Update wurde verworfen."):
   root.update-error-kind==6?@tr("Die Version im Paket passt nicht zum Release, das Update wurde verworfen."):
-  root.update-error-kind==7?@tr("Diese Installation kann nicht automatisch aktualisiert werden (nicht mit install.ps1 installiert)."):
-  root.update-error-kind==8?@tr("Keine Schreibrechte im Installationsordner."):
-  root.update-error-kind==9?@tr("Die Installation ist fehlgeschlagen, die bisherige Version bleibt erhalten."):
-  root.update-error-kind==10?@tr("Update installiert, aber NexPanel konnte nicht neu gestartet werden. Bitte manuell starten."):
+  root.update-error-kind==7?@tr("Diese Installation kann nicht automatisch aktualisiert werden (nicht mit dem Setup installiert)."):
+  root.update-error-kind==8?@tr("Keine Schreibrechte im Temp-Ordner, das Setup konnte nicht gespeichert werden."):
+  root.update-error-kind==9?@tr("Das Setup konnte nicht gestartet werden, die bisherige Version bleibt erhalten."):
   @tr("Das Update ist fehlgeschlagen.");
  property<string> update-status-text:
   root.update-state==1?@tr("Suche nach Updates …"):
@@ -137,7 +137,7 @@ export component MainWindow inherits Window {
   root.update-state==3?@tr("Version {} ist verfügbar.", root.update-version):
   root.update-state==4?@tr("Lade Version {} herunter …", root.update-version):
   root.update-state==5?@tr("Prüfe Download …"):
-  root.update-state==6||root.update-state==7?@tr("Installiere Version {} …", root.update-version):
+  root.update-state==6||root.update-state==7?@tr("Starte Setup für Version {} …", root.update-version):
   root.update-state==8?root.update-error-text:
   @tr("Noch nicht geprüft.");
  in-out property<int> hotkey-index:0; in-out property<int> position-index:0;
@@ -302,6 +302,7 @@ export component MainWindow inherits Window {
  CheckBox{text:"Bei Fokusverlust ausblenden";checked:root.focus-close;enabled:root.settings-ready;toggled=>{root.focus-close=self.checked;root.save-settings();}}
  CheckBox{text:"Displayhelligkeit koppeln";checked:root.linked;enabled:root.settings-ready;toggled=>{root.linked=self.checked;root.save-settings();}}
  CheckBox{text:"Mit Windows starten (im Tray)";checked:root.autostart;enabled:root.settings-ready;toggled=>{root.autostart=self.checked;root.save-settings();}}
+ if root.autostart-hint!="": Hint{text:root.autostart-hint;color:#ffbc91;font-size:11px;}
  }}
  Card{VerticalLayout{padding:14px;spacing:12px;
  Hint{text:"NEXSEARCH-HOTKEY";}
@@ -314,7 +315,7 @@ export component MainWindow inherits Window {
  Hint{text:@tr("UPDATES");}
  Text{text:@tr("Installierte Version: {}", root.app-version);color:#f3f4f8;font-size:13px;wrap:word-wrap;height:self.preferred-height;}
  Text{text:root.update-status-text;color:root.update-state==8?#ffbc91:#b6bdcc;font-size:12px;wrap:word-wrap;height:self.preferred-height;}
- if root.update-state==3&&!root.update-managed: Hint{text:@tr("Diese Installation wurde nicht mit install.ps1 eingerichtet; bitte das Paket manuell installieren.");font-size:11px;}
+ if root.update-state==3&&!root.update-managed: Hint{text:@tr("Automatische Updates gibt es nur für Installationen mit dem Setup. Bitte die neue Version von GitHub herunterladen und das Setup (nexpanel-…-setup.exe) ausführen.");font-size:11px;}
  if root.update-state==8&&root.update-error-detail!="": Hint{text:root.update-error-detail;font-size:11px;}
  if root.update-state==4: Rectangle{height:6px;border-radius:3px;background:#343640;
   Rectangle{x:0px;width:root.update-progress<0?parent.width*0.15:parent.width*max(0,min(100,root.update-progress))/100;height:6px;border-radius:3px;background:root.accent;}}
