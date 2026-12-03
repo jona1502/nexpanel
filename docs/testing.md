@@ -36,6 +36,8 @@ Zustandsmaschine: `apps/desktop/src/popup_state.rs` (tabellengetriebene Unit-Tes
 | M7 | Maustasten vertauscht (Windows-Einstellung) und P2/P3 wiederholen | Wie P2/P3 |
 | M8 | Autostart aktiv, NexPanel läuft; manuell nochmal `nexpanel.exe --background` starten | Zweite Instanz endet still, Panel der laufenden öffnet sich nicht, Log `nexpanel.log` unverändert und intakt |
 | M9 | Run-Wert „NexPanel“ auf alten/falschen Pfad setzen (Testprofil), Einstellungen öffnen | Autostart-Checkbox/Menühäkchen zeigt „aus“; Einschalten schreibt den aktuellen Pfad |
+| M10 | Autostart in NexPanel ein, dann im Task-Manager unter „Autostart-Apps“ NexPanel deaktivieren, NexPanel neu starten | Checkbox/Menühäkchen „aus“, unter der Checkbox der Hinweis „Autostart ist im Task-Manager deaktiviert …“; erneutes Einschalten lässt Checkbox und Hinweis so, `StartupApproved\Run` bleibt unverändert |
+| M11 | Run-Wert „NexPanel“ zeigt auf eine andere exe (z. B. installierte Version), Dev-Build startet und Autostart wird über Tray/NexSearch umgeschaltet | Ausschalten entfernt den fremden Run-Wert nicht |
 
 ## Reproduzieren
 
