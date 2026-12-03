@@ -13,7 +13,6 @@ pub mod version;
 #[cfg(windows)]
 pub mod winhttp;
 pub mod worker;
-pub mod zip;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 

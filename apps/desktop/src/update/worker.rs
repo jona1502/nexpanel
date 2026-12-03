@@ -334,7 +334,7 @@ mod tests {
     use super::*;
     use crate::update::{
         engine::tests::MockTransport,
-        release::{RELEASES_API_URL, package_name, setup_name, test_release},
+        release::{RELEASES_API_URL, setup_name, test_release},
         sha256,
     };
     use std::sync::Mutex;
@@ -386,10 +386,9 @@ mod tests {
     }
 
     fn api_body(tag: &str) -> Vec<u8> {
-        let name = package_name(&tag[1..]);
         let setup = setup_name(&tag[1..]);
         format!(
-            r#"[{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{name}","size":10}},{{"name":"{name}.sha256","size":10}},{{"name":"{setup}","size":10}},{{"name":"{setup}.sha256","size":10}}]}}]"#
+            r#"[{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{setup}","size":10}},{{"name":"{setup}.sha256","size":10}}]}}]"#
         )
         .into_bytes()
     }
@@ -524,7 +523,11 @@ mod tests {
         };
         let release = test_release("v0.2.0");
         // Valid hash of the setup, but listed for the zip.
-        let line = format!("{}  {}", sha256::hex_digest(&setup_exe()), release.zip.name);
+        let line = format!(
+            "{}  {}",
+            sha256::hex_digest(&setup_exe()),
+            "nexpanel-0.2.0-windows-x64.zip"
+        );
         let t = transport("v0.2.0", false).with(&release.setup_sha256.url, Ok(line.into_bytes()));
         let snaps = drive(&[Command::Check, Command::Install], t, &installer);
         assert_eq!(
