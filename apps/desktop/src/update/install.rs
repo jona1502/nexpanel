@@ -21,6 +21,9 @@ use std::{
 };
 
 pub const MARKER_FILE: &str = ".nexpanel-install.json";
+/// Uninstaller that Inno Setup (`scripts/installer.iss`) puts into the install directory.
+/// `install.ps1` installs have the marker but not this file.
+pub const UNINSTALLER: &str = "unins000.exe";
 /// Argument the new instance gets so it waits for the old process to release the
 /// single-instance mutex.
 pub const WAIT_PID_ARG: &str = "--wait-pid";
@@ -114,6 +117,19 @@ pub fn detect_target(current_exe: &Path) -> Result<Target, InstallError> {
     Ok(Target {
         dir: dir.to_path_buf(),
     })
+}
+
+/// Like [`detect_target`], but only for installs made by the setup: only those can be
+/// updated by running a newer setup over them.
+pub fn detect_setup_target(current_exe: &Path) -> Result<Target, InstallError> {
+    let target = detect_target(current_exe)?;
+    if !target.dir.join(UNINSTALLER).is_file() {
+        return Err(InstallError::NotManaged(
+            "nicht mit dem Setup installiert (install.ps1); automatische Updates nur mit dem Setup"
+                .into(),
+        ));
+    }
+    Ok(target)
 }
 
 fn sibling(dir: &Path, name: &str, suffix: &str) -> PathBuf {
@@ -379,6 +395,26 @@ mod tests {
         bom.extend(marker);
         fs::write(dir.path().join(MARKER_FILE), bom).unwrap();
         assert!(detect_target(&exe).is_ok());
+    }
+
+    #[test]
+    fn setup_installs_are_told_apart_from_install_ps1() {
+        let dir = install_dir();
+        let exe = dir.path().join("nexpanel.exe");
+        // install.ps1: marker only.
+        assert!(matches!(
+            detect_setup_target(&exe),
+            Err(InstallError::NotManaged(_))
+        ));
+        write(dir.path(), UNINSTALLER, "uninstaller");
+        assert_eq!(detect_setup_target(&exe).unwrap().dir, dir.path());
+        // The uninstaller alone does not make a managed install.
+        fs::remove_file(dir.path().join(MARKER_FILE)).unwrap();
+        assert!(detect_setup_target(&exe).is_err());
+        // A directory with the uninstaller's name does not count either.
+        let other = install_dir();
+        fs::create_dir(other.path().join(UNINSTALLER)).unwrap();
+        assert!(detect_setup_target(&other.path().join("nexpanel.exe")).is_err());
     }
 
     #[test]
