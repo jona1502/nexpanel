@@ -223,7 +223,9 @@ pub fn alarm() {}
 
 /// Task Manager stores the user's choice in `StartupApproved\Run` (binary).
 /// First byte even (0x02, 0x06) = enabled, odd (0x03, 0x07) = disabled by user.
-/// A missing or empty value counts as enabled.
+/// A missing or empty value counts as enabled. NexPanel only reads this value and never
+/// writes it: overriding the user's choice is the user's call in Task Manager, and writing it
+/// looked like defense evasion to Microsoft Defender.
 pub fn startup_approved_enabled(data: &[u8]) -> bool {
     data.first().is_none_or(|b| b % 2 == 0)
 }
@@ -247,26 +249,6 @@ fn startup_approved_data() -> std::io::Result<Option<Vec<u8>>> {
         Ok(v) => Ok(Some(v.bytes.to_vec())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
-    }
-}
-/// Overwrite a user's "disabled" mark so enabling in NexPanel actually takes effect.
-#[cfg(windows)]
-fn enable_startup_approved() -> std::io::Result<()> {
-    use winreg::{RegKey, RegValue, enums::*};
-    match startup_approved_data()? {
-        Some(data) if !startup_approved_enabled(&data) => {
-            let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(STARTUP_APPROVED_KEY)?;
-            let mut bytes = vec![0u8; 12];
-            bytes[0] = 0x02;
-            key.set_raw_value(
-                "NexPanel",
-                &RegValue {
-                    bytes,
-                    vtype: REG_BINARY,
-                },
-            )
-        }
-        _ => Ok(()),
     }
 }
 #[cfg(windows)]
@@ -299,8 +281,7 @@ pub fn write_autostart(enabled: bool) -> std::io::Result<()> {
         key.set_value(
             "NexPanel",
             &autostart_command(&std::env::current_exe()?.to_string_lossy()),
-        )?;
-        enable_startup_approved()
+        )
     } else {
         match key.delete_value("NexPanel") {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
