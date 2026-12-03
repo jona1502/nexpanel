@@ -70,7 +70,7 @@ jobs:
 
           - **Unsigniert:** Die Binärdatei ist nicht signiert. Windows SmartScreen zeigt eine Warnung an (erwartet).
           - **Nur Windows 11 x64.** Andere Plattformen und Windows-Versionen werden nicht unterstützt.
-          - **Installation:** ``nexpanel-$($env:VERSION)-windows-x64-setup.exe`` ausführen (pro Benutzer, ohne Adminrechte). Nur diese Installation und die per ``install.ps1`` aus dem Zip kann sich selbst aktualisieren.
+          - **Installation:** ``nexpanel-$($env:VERSION)-windows-x64-setup.exe`` ausführen (pro Benutzer, ohne Adminrechte). Nur diese Installation kann sich selbst aktualisieren; Installationen per ``install.ps1`` aus dem Zip zeigen neue Versionen nur an.
           - **SHA256 prüfen:** ``(Get-FileHash .\<Datei> -Algorithm SHA256).Hash.ToLower()`` muss dem Wert in ``<Datei>.sha256`` entsprechen (für ``$name`` und das Setup).
           - **Slint-Lizenz/Attribution:** siehe [docs/licensing.md](https://github.com/$($env:GITHUB_REPOSITORY)/blob/$($env:RELEASE_TAG)/docs/licensing.md).
           - **Projektlizenz:** Die Lizenz von NexPanel ist noch nicht gewählt.
