@@ -129,7 +129,6 @@ export component MainWindow inherits Window {
   root.update-error-kind==7?@tr("Diese Installation kann nicht automatisch aktualisiert werden (nicht mit dem Setup installiert)."):
   root.update-error-kind==8?@tr("Keine Schreibrechte im Temp-Ordner, das Setup konnte nicht gespeichert werden."):
   root.update-error-kind==9?@tr("Das Setup konnte nicht gestartet werden, die bisherige Version bleibt erhalten."):
-  root.update-error-kind==10?@tr("Update installiert, aber NexPanel konnte nicht neu gestartet werden. Bitte manuell starten."):
   @tr("Das Update ist fehlgeschlagen.");
  property<string> update-status-text:
   root.update-state==1?@tr("Suche nach Updates …"):

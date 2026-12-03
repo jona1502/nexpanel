@@ -59,8 +59,6 @@ impl Snapshot {
     pub fn view(&self) -> View {
         let state = &self.state;
         let error = state.error();
-        // After "installed but not restarted" another install would only repeat itself.
-        let retryable = error.is_none_or(|e| e.kind != ErrorKind::RestartFailed);
         View {
             state: state.code(),
             version: state
@@ -72,10 +70,7 @@ impl Snapshot {
             error_detail: error.map(|e| e.detail.clone()).unwrap_or_default(),
             managed: self.can_install,
             busy: state.is_busy(),
-            can_install: self.can_install
-                && !state.is_busy()
-                && state.installable().is_some()
-                && retryable,
+            can_install: self.can_install && !state.is_busy() && state.installable().is_some(),
         }
     }
 }
@@ -652,7 +647,7 @@ mod view_tests {
     }
 
     #[test]
-    fn failed_install_can_be_retried_but_failed_restart_cannot() {
+    fn failed_install_can_be_retried() {
         let r = test_release("v0.2.0");
         let failed = |kind| State::Error {
             error: UpdateError::new(kind, "detail"),
@@ -665,7 +660,7 @@ mod view_tests {
                 && v.error_detail == "detail"
         );
         assert!(
-            !snap(failed(ErrorKind::RestartFailed), true)
+            snap(failed(ErrorKind::InstallFailed), true)
                 .view()
                 .can_install
         );
