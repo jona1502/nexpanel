@@ -19,6 +19,11 @@ pub fn autostart_command(path: &str) -> String {
 pub fn autostart_matches(stored: &str, exe: &str) -> bool {
     stored.trim().eq_ignore_ascii_case(&autostart_command(exe))
 }
+/// Disabling removes the Run value only if it belongs to this exe. A value pointing elsewhere
+/// (e.g. the installed version while a dev build runs) is left alone.
+pub fn may_remove_autostart(stored: Option<&str>, exe: &str) -> bool {
+    stored.is_some_and(|s| autostart_matches(s, exe))
+}
 #[derive(Debug)]
 pub struct PopupBounds {
     pub position: (i32, i32),
@@ -283,6 +288,15 @@ pub fn write_autostart(enabled: bool) -> std::io::Result<()> {
             &autostart_command(&std::env::current_exe()?.to_string_lossy()),
         )
     } else {
+        // Unreadable or non-string values are not ours to delete either.
+        let stored = key.get_value::<String, _>("NexPanel").ok();
+        let exe = std::env::current_exe()?;
+        if !may_remove_autostart(stored.as_deref(), &exe.to_string_lossy()) {
+            if stored.is_some() {
+                log::info!("Autostart-Eintrag gehört zu anderer exe, bleibt erhalten");
+            }
+            return Ok(());
+        }
         match key.delete_value("NexPanel") {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             r => r,
@@ -614,6 +628,16 @@ mod tests {
         assert!(!autostart_matches(&format!(r#""{exe}""#), exe));
         assert!(!autostart_matches(&format!("{exe} --background"), exe));
         assert!(!autostart_matches("", exe));
+    }
+    #[test]
+    fn disabling_removes_only_own_run_value() {
+        let exe = r"C:\Users\a\AppData\Local\NexPanel\bin\nexpanel.exe";
+        assert!(may_remove_autostart(Some(&autostart_command(exe)), exe));
+        // A dev build must not remove the installed version's autostart.
+        let dev = r"D:\src\nexpanel\target\debug\nexpanel.exe";
+        assert!(!may_remove_autostart(Some(&autostart_command(dev)), exe));
+        assert!(!may_remove_autostart(Some("something else"), exe));
+        assert!(!may_remove_autostart(None, exe));
     }
     #[test]
     fn quotes_autostart_path() {
