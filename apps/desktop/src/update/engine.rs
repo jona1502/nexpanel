@@ -88,6 +88,15 @@ pub struct Package {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
+/// A downloaded and hash-checked installer (`nexpanel-<version>-windows-x64-setup.exe`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupPackage {
+    pub version: Version,
+    /// File name of the release asset.
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
 fn bad_package(detail: impl Into<String>) -> UpdateError {
     UpdateError::new(ErrorKind::BadPackage, detail)
 }
@@ -143,6 +152,28 @@ fn fetch_verified(
     Ok(data)
 }
 
+/// Downloads the installer of `release` and checks it against the release's
+/// `<setup>.sha256` asset. The version comes from the release tag: the setup's file name, and
+/// with it the checksum line, carries it.
+///
+/// Like [`download_package`], the hash proves completeness, not authenticity.
+pub fn download_setup(
+    transport: &dyn Transport,
+    current: &Version,
+    release: &Release,
+    progress: &mut dyn FnMut(Stage) -> bool,
+) -> Result<SetupPackage, UpdateError> {
+    check_release(current, release, &release.setup)?;
+    let data = fetch_verified(transport, &release.setup, &release.setup_sha256, progress)?;
+    if !looks_like_exe(&data) {
+        return Err(bad_package("Setup ist keine ausführbare Windows-Datei"));
+    }
+    Ok(SetupPackage {
+        version: release.version.clone(),
+        name: release.setup.name.clone(),
+        data,
+    })
+}
 /// Downloads `release`, checks the SHA-256 from the release's `.sha256` asset, unpacks the
 /// allowed files and checks that `VERSION.txt` names the release version. `progress` returns
 /// `false` to abort.
@@ -402,6 +433,115 @@ pub(crate) mod tests {
         );
         let t = transport_for(&release, &zip, None);
         let err = download_package(&t, &current(), &release, &mut |_| false).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Other);
+    }
+
+    fn setup_transport(
+        release: &Release,
+        setup: &[u8],
+        hash_line: Option<String>,
+    ) -> MockTransport {
+        let hash = hash_line.unwrap_or_else(|| {
+            format!("{}  {}\r\n", sha256::hex_digest(setup), release.setup.name)
+        });
+        MockTransport::default()
+            .with(&release.setup.url, Ok(setup.to_vec()))
+            .with(&release.setup_sha256.url, Ok(hash.into_bytes()))
+    }
+
+    fn get_setup(t: &MockTransport, release: &Release) -> Result<SetupPackage, UpdateError> {
+        download_setup(t, &current(), release, &mut |_| true)
+    }
+
+    #[test]
+    fn downloads_and_verifies_setup() {
+        let release = test_release("v0.2.0");
+        let t = setup_transport(&release, &exe(), None);
+        let mut stages = Vec::new();
+        let setup = download_setup(&t, &current(), &release, &mut |s| {
+            stages.push(s);
+            true
+        })
+        .unwrap();
+        assert_eq!(setup.version, release.version);
+        assert_eq!(setup.name, "nexpanel-0.2.0-windows-x64-setup.exe");
+        assert_eq!(setup.data, exe());
+        assert!(matches!(stages.first(), Some(Stage::Downloading { .. })));
+        assert_eq!(stages.last(), Some(&Stage::Verifying));
+        // Hash first, then the setup; the zip is never touched.
+        assert_eq!(
+            *t.requests.borrow(),
+            [release.setup_sha256.url.clone(), release.setup.url.clone()]
+        );
+    }
+
+    #[test]
+    fn setup_with_wrong_or_foreign_hash_is_rejected() {
+        let release = test_release("v0.2.0");
+        let setup = exe();
+        for line in [
+            format!("{}  {}", sha256::hex_digest(b"other"), release.setup.name),
+            // Right hash, but listed for the zip or another version's setup.
+            format!("{}  {}", sha256::hex_digest(&setup), release.zip.name),
+            format!(
+                "{}  nexpanel-0.1.0-windows-x64-setup.exe",
+                sha256::hex_digest(&setup)
+            ),
+            "garbage".to_string(),
+        ] {
+            let err =
+                get_setup(&setup_transport(&release, &setup, Some(line)), &release).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::HashMismatch);
+        }
+        let mut tampered = setup.clone();
+        tampered[2000] ^= 1;
+        let t = setup_transport(&release, &setup, None).with(&release.setup.url, Ok(tampered));
+        assert_eq!(
+            get_setup(&t, &release).unwrap_err().kind,
+            ErrorKind::HashMismatch
+        );
+    }
+
+    #[test]
+    fn setup_must_be_a_windows_executable() {
+        let release = test_release("v0.2.0");
+        for data in [b"#!/bin/sh".to_vec(), vec![b'M', b'Z'], {
+            let mut zip = b"PK".to_vec();
+            zip.resize(4096, 0);
+            zip
+        }] {
+            let err = get_setup(&setup_transport(&release, &data, None), &release).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::BadPackage);
+        }
+    }
+
+    #[test]
+    fn setup_download_refuses_downgrade_and_oversize_without_network() {
+        let t = MockTransport::default();
+        for tag in ["v0.1.0", "v0.0.9"] {
+            let err = get_setup(&t, &test_release(tag)).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::VersionMismatch);
+        }
+        let mut release = test_release("v0.2.0");
+        release.setup.size = MAX_PACKAGE_BYTES + 1;
+        assert_eq!(
+            get_setup(&t, &release).unwrap_err().kind,
+            ErrorKind::TooLarge
+        );
+        assert!(t.requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_download_errors_and_cancellation_propagate() {
+        let release = test_release("v0.2.0");
+        let t = setup_transport(&release, &exe(), None)
+            .with(&release.setup.url, Err(TransportError::TooLarge));
+        assert_eq!(
+            get_setup(&t, &release).unwrap_err().kind,
+            ErrorKind::TooLarge
+        );
+        let t = setup_transport(&release, &exe(), None);
+        let err = download_setup(&t, &current(), &release, &mut |_| false).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Other);
     }
 
