@@ -89,6 +89,8 @@ pub enum State {
     },
 }
 
+// Temporary: `Release` carries zip and setup assets until the zip download is removed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     CheckRequested,

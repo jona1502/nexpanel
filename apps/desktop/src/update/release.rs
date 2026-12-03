@@ -30,6 +30,9 @@ pub struct Release {
     pub prerelease: bool,
     pub zip: Asset,
     pub sha256: Asset,
+    /// The Inno Setup installer and its `.sha256` file.
+    pub setup: Asset,
+    pub setup_sha256: Asset,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +58,11 @@ pub fn package_name(version_text: &str) -> String {
     format!("nexpanel-{version_text}-windows-x64.zip")
 }
 
+/// File name of the installer of release `version_text` (`scripts/installer.iss`).
+pub fn setup_name(version_text: &str) -> String {
+    format!("nexpanel-{version_text}-windows-x64-setup.exe")
+}
+
 fn tag_is_plain(tag: &str) -> bool {
     !tag.is_empty()
         && tag.len() <= 64
@@ -69,7 +77,7 @@ fn asset_url(tag: &str, name: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
 }
 
-/// All usable releases (not draft, parsable tag, both assets present with their exact names),
+/// All usable releases (not draft, parsable tag, all assets present with their exact names),
 /// newest first. Everything else is skipped silently: it may simply be an old release.
 pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
     let raw: Vec<RawRelease> =
@@ -88,6 +96,8 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
         let bare = &release.tag_name[1..];
         let zip_name = package_name(bare);
         let hash_name = format!("{zip_name}.sha256");
+        let setup_name = setup_name(bare);
+        let setup_hash_name = format!("{setup_name}.sha256");
         let find = |name: &str| {
             release
                 .assets
@@ -99,13 +109,20 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
                     size: a.size,
                 })
         };
-        if let (Some(zip), Some(sha256)) = (find(&zip_name), find(&hash_name)) {
+        if let (Some(zip), Some(sha256), Some(setup), Some(setup_sha256)) = (
+            find(&zip_name),
+            find(&hash_name),
+            find(&setup_name),
+            find(&setup_hash_name),
+        ) {
             out.push(Release {
                 version,
                 tag: release.tag_name,
                 prerelease: release.prerelease,
                 zip,
                 sha256,
+                setup,
+                setup_sha256,
             });
         }
     }
@@ -131,6 +148,7 @@ pub fn select_update(
 #[cfg(test)]
 pub(crate) fn test_release(tag: &str) -> Release {
     let zip_name = package_name(&tag[1..]);
+    let setup_name = setup_name(&tag[1..]);
     let asset = |name: String| Asset {
         url: asset_url(tag, &name),
         name,
@@ -142,6 +160,8 @@ pub(crate) fn test_release(tag: &str) -> Release {
         prerelease: true,
         sha256: asset(format!("{zip_name}.sha256")),
         zip: asset(zip_name),
+        setup_sha256: asset(format!("{setup_name}.sha256")),
+        setup: asset(setup_name),
     }
 }
 
@@ -149,9 +169,10 @@ pub(crate) fn test_release(tag: &str) -> Release {
 mod tests {
     use super::*;
 
-    fn entry(tag: &str, draft: bool, pre: bool, assets: &[&str]) -> String {
+    fn entry(tag: &str, draft: bool, pre: bool, assets: &[impl AsRef<str>]) -> String {
         let assets: Vec<String> = assets
             .iter()
+            .map(AsRef::as_ref)
             .map(|a| format!(r#"{{"name":"{a}","size":1234,"browser_download_url":"https://evil.example/{a}"}}"#))
             .collect();
         format!(
@@ -161,8 +182,17 @@ mod tests {
     }
 
     fn full(tag: &str, pre: bool) -> String {
-        let zip = package_name(&tag[1..]);
-        entry(tag, false, pre, &[&zip, &format!("{zip}.sha256")])
+        entry(tag, false, pre, &all_assets(&tag[1..]))
+    }
+
+    fn all_assets(version: &str) -> Vec<String> {
+        let (zip, setup) = (package_name(version), setup_name(version));
+        vec![
+            format!("{zip}.sha256"),
+            zip,
+            format!("{setup}.sha256"),
+            setup,
+        ]
     }
 
     fn list(entries: &[String]) -> String {
@@ -197,6 +227,39 @@ mod tests {
         );
         assert_eq!(r.sha256.url, format!("{}.sha256", r.zip.url));
         assert_eq!(r.zip.size, 1234);
+        assert_eq!(
+            r.setup.url,
+            "https://github.com/jona1502/nexpanel/releases/download/v0.2.0/nexpanel-0.2.0-windows-x64-setup.exe"
+        );
+        assert_eq!(r.setup_sha256.url, format!("{}.sha256", r.setup.url));
+        assert_eq!(
+            r.setup_sha256.name,
+            "nexpanel-0.2.0-windows-x64-setup.exe.sha256"
+        );
+    }
+
+    #[test]
+    fn setup_and_its_checksum_are_required() {
+        // 0.2.2 shipped the setup without a checksum: not usable for the updater.
+        for missing in 0..4 {
+            let mut assets = all_assets("0.3.0");
+            assets.remove(missing);
+            let json = list(&[entry("v0.3.0", false, true, &assets)]);
+            assert!(parse_releases(&json).unwrap().is_empty(), "{missing}");
+        }
+        // Setup of another version does not count.
+        let json = list(&[entry(
+            "v0.3.0",
+            false,
+            true,
+            &[
+                &package_name("0.3.0"),
+                &format!("{}.sha256", package_name("0.3.0")),
+                &setup_name("0.2.0"),
+                &format!("{}.sha256", setup_name("0.3.0")),
+            ],
+        )]);
+        assert!(parse_releases(&json).unwrap().is_empty());
     }
 
     #[test]
@@ -227,9 +290,8 @@ mod tests {
 
     #[test]
     fn skips_drafts_bad_tags_and_missing_assets() {
-        let zip = package_name("0.5.0");
         let json = list(&[
-            entry("v0.5.0", true, true, &[&zip, &format!("{zip}.sha256")]),
+            entry("v0.5.0", true, true, &all_assets("0.5.0")),
             full("nightly", true),
             entry("v0.4.0", false, true, &[&package_name("0.4.0")]),
             entry(
@@ -247,7 +309,7 @@ mod tests {
                     &format!("{}.sha256", package_name("0.9.9")),
                 ],
             ),
-            entry("v../0.1.0", false, true, &[]),
+            entry("v../0.1.0", false, true, &[] as &[&str]),
             full("v0.1.5", true),
         ]);
         let releases = parse_releases(&json).unwrap();

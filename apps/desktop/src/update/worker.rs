@@ -319,7 +319,7 @@ mod tests {
     use super::*;
     use crate::update::{
         engine::tests::MockTransport,
-        release::{RELEASES_API_URL, package_name, test_release},
+        release::{RELEASES_API_URL, package_name, setup_name, test_release},
         sha256,
         zip::testutil::{Method, build},
     };
@@ -383,8 +383,9 @@ mod tests {
 
     fn api_body(tag: &str) -> Vec<u8> {
         let name = package_name(&tag[1..]);
+        let setup = setup_name(&tag[1..]);
         format!(
-            r#"[{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{name}","size":10}},{{"name":"{name}.sha256","size":10}}]}}]"#
+            r#"[{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{name}","size":10}},{{"name":"{name}.sha256","size":10}},{{"name":"{setup}","size":10}},{{"name":"{setup}.sha256","size":10}}]}}]"#
         )
         .into_bytes()
     }

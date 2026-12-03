@@ -387,8 +387,9 @@ pub(crate) mod tests {
             .iter()
             .map(|tag| {
                 let name = crate::update::release::package_name(&tag[1..]);
+                let setup = crate::update::release::setup_name(&tag[1..]);
                 format!(
-                    r#"{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{name}","size":10}},{{"name":"{name}.sha256","size":10}}]}}"#
+                    r#"{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{name}","size":10}},{{"name":"{name}.sha256","size":10}},{{"name":"{setup}","size":10}},{{"name":"{setup}.sha256","size":10}}]}}"#
                 )
             })
             .collect();
