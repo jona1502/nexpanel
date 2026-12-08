@@ -169,7 +169,8 @@ mod tests {
 
     #[test]
     fn fuzzy_subsequence() {
-        assert_eq!(cmds("stg"), [NexCommand::OpenSettings]);
+        // Not "stg": it is also a subsequence of the Linux alias "start at login".
+        assert_eq!(cmds("stngs"), [NexCommand::OpenSettings]);
         assert_eq!(cmds("atstrt"), [NexCommand::ToggleAutostart]);
     }
 
