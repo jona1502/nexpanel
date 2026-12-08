@@ -1,6 +1,6 @@
-//! Choosing the monitor and work area for the NexSearch window on Linux (X11). Pure: the
-//! monitor list, the pointer and the `_NET_WORKAREA` values are passed in, so the tests need no
-//! X server. All numbers are physical pixels of the virtual screen.
+//! Choosing the monitor and work area for the NexSearch window and the tray popup on Linux (X11).
+//! Pure: the monitor list, the pointer and the `_NET_WORKAREA` values are passed in, so the tests
+//! need no X server. All numbers are physical pixels of the virtual screen.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use crate::platform::Area;
 

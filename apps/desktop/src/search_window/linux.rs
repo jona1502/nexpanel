@@ -1,22 +1,13 @@
 //! Linux side of the NexSearch window: starting an app from its `.desktop` file, the clipboard
 //! and the placement. The decisions are pure and tested in `nexsearch::desktop_source` and
 //! `placement`; this module only does the system calls.
-use super::{
-    placement::{self, Monitor},
-    window_bounds,
-};
+use super::window_bounds;
 use crate::{
     config::SearchPosition,
     nexsearch::{desktop_entry, desktop_source},
-    platform::Area,
+    platform::{placement, x11},
 };
 use std::{cell::RefCell, os::unix::process::CommandExt, path::Path, process::Stdio};
-use x11rb::{
-    connection::Connection,
-    errors::ReplyError,
-    protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window},
-    rust_connection::RustConnection,
-};
 
 /// Starts the application of the `.desktop` file `path`: the `Exec` line without a shell
 /// (see `desktop_entry`), detached into its own process group so closing NexPanel or a Ctrl+C in
@@ -76,92 +67,6 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     })
 }
 
-/// What the X server says about the pointer and the free part of the desktop.
-struct XQuery {
-    pointer: Option<(i32, i32)>,
-    workarea: Option<Area>,
-}
-
-/// One X connection for the placement, kept for the session (the window is placed several
-/// times per opening) and dropped when a request fails so the next call reconnects.
-struct XInfo {
-    conn: RustConnection,
-    root: Window,
-    workarea: Atom,
-    current_desktop: Atom,
-}
-
-impl XInfo {
-    fn connect() -> Option<Self> {
-        let (conn, screen) = x11rb::connect(None).ok()?;
-        let root = conn.setup().roots.get(screen)?.root;
-        let atom = |name: &[u8]| -> Option<Atom> {
-            Some(conn.intern_atom(false, name).ok()?.reply().ok()?.atom)
-        };
-        let workarea = atom(b"_NET_WORKAREA")?;
-        let current_desktop = atom(b"_NET_CURRENT_DESKTOP")?;
-        Some(Self {
-            conn,
-            root,
-            workarea,
-            current_desktop,
-        })
-    }
-
-    fn cardinals(&self, property: Atom) -> Result<Vec<u32>, ReplyError> {
-        let reply = self
-            .conn
-            .get_property(false, self.root, property, AtomEnum::CARDINAL, 0, 1024)?
-            .reply()?;
-        Ok(reply.value32().map(Iterator::collect).unwrap_or_default())
-    }
-
-    fn query(&self) -> Result<XQuery, ReplyError> {
-        let pointer = self.conn.query_pointer(self.root)?.reply()?;
-        let desktop = self
-            .cardinals(self.current_desktop)?
-            .first()
-            .map_or(0, |index| *index as usize);
-        let workarea = placement::parse_workarea(&self.cardinals(self.workarea)?, desktop);
-        Ok(XQuery {
-            pointer: Some((i32::from(pointer.root_x), i32::from(pointer.root_y))),
-            workarea,
-        })
-    }
-}
-
-thread_local! {
-    static X: RefCell<Option<XInfo>> = const { RefCell::new(None) };
-}
-
-/// Pointer position and work area; both `None` without an X server (the placement then falls
-/// back to the primary monitor).
-fn query_x() -> XQuery {
-    X.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_none() {
-            *slot = XInfo::connect();
-        }
-        let Some(info) = slot.as_ref() else {
-            return XQuery {
-                pointer: None,
-                workarea: None,
-            };
-        };
-        match info.query() {
-            Ok(query) => query,
-            Err(error) => {
-                log::debug!("X11-Abfrage fehlgeschlagen: {error}");
-                *slot = None;
-                XQuery {
-                    pointer: None,
-                    workarea: None,
-                }
-            }
-        }
-    })
-}
-
 /// Centres `window` (physical pixels, the scale of the monitor under the pointer) like
 /// [`window_bounds`] says. Without a pointer position the primary monitor is used. Cheap and
 /// idempotent: call it before and after the first show. A Wayland compositor ignores positions
@@ -172,32 +77,10 @@ pub fn place_on_cursor_monitor(
     position: SearchPosition,
 ) {
     use slint::winit_030::WinitWindowAccessor;
-    let Some((monitors, primary)) = window.with_winit_window(|native| {
-        let handles: Vec<_> = native.available_monitors().collect();
-        let primary = native
-            .primary_monitor()
-            .and_then(|primary| handles.iter().position(|handle| *handle == primary));
-        let monitors: Vec<Monitor> = handles
-            .iter()
-            .map(|handle| {
-                let origin = handle.position();
-                let size = handle.size();
-                Monitor {
-                    area: Area {
-                        left: origin.x,
-                        top: origin.y,
-                        right: origin.x.saturating_add_unsigned(size.width),
-                        bottom: origin.y.saturating_add_unsigned(size.height),
-                    },
-                    scale: handle.scale_factor(),
-                }
-            })
-            .collect();
-        (monitors, primary)
-    }) else {
+    let Some((monitors, primary)) = x11::monitors(window) else {
         return;
     };
-    let x = query_x();
+    let x = x11::query();
     let Some((work, scale)) = placement::target(&monitors, x.pointer, primary, x.workarea) else {
         return;
     };

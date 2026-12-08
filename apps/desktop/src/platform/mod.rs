@@ -219,6 +219,13 @@ pub use stub::*;
 // Pure and `std`-only, so its tests also run on the Windows host.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod xdg_autostart;
+// Monitor, pointer and work-area decisions of the X11 placement (NexSearch window and tray
+// popup); pure, so the tests run on every host.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod placement;
+// X server queries behind the placement (needs the X11 client, so Linux only).
+#[cfg(target_os = "linux")]
+pub(crate) mod x11;
 
 #[cfg(test)]
 mod tests {
