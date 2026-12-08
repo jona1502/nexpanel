@@ -1,6 +1,6 @@
 use crate::{
     config::{self, Config},
-    platform,
+    platform::{Autostart, SystemAutostart},
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 pub enum Command {
@@ -56,7 +56,7 @@ fn spawn_with_path(
         let mut blocked = loaded.is_err();
         let mut error=loaded.as_ref().err().map(|e|format!("Einstellungen nicht geladen: {e}. Datei bleibt erhalten. Zum Ersetzen zurücksetzen.")).unwrap_or_default();
         let mut current = loaded.unwrap_or_default();
-        match platform::read_autostart() {
+        match SystemAutostart::read() {
             Ok(v) => current.autostart = v,
             Err(e) => {
                 error.push_str(&format!(" Autostart nicht lesbar: {e}"));
@@ -98,21 +98,21 @@ fn spawn_with_path(
             let changed = next.autostart != current.autostart;
             let result = (|| {
                 let previous = if changed {
-                    Some(platform::autostart_value()?)
+                    Some(SystemAutostart::saved()?)
                 } else {
                     None
                 };
                 if changed {
-                    platform::write_autostart(next.autostart)?;
+                    SystemAutostart::write(next.autostart)?;
                 }
                 let p = path
                     .as_ref()
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
                 if let Err(e) = save_file(p, &next, blocked, reset) {
                     if let Some(previous) = previous
-                        && let Err(rollback) = platform::restore_autostart(previous)
+                        && let Err(rollback) = SystemAutostart::restore(previous)
                     {
-                        if let Ok(actual) = platform::read_autostart() {
+                        if let Ok(actual) = SystemAutostart::read() {
                             current.autostart = actual;
                         }
                         return Err(std::io::Error::other(format!(

@@ -1,6 +1,6 @@
 //! Windows backend of the platform layer: Registry autostart, named-object single instance,
 //! window placement via Win32, tool-window style and message boxes.
-use super::{Anchor, Area, popup_bounds_at};
+use super::{Anchor, Area, Autostart, Notifier, SingleInstance, popup_bounds_at};
 
 pub fn autostart_command(path: &str) -> String {
     format!("\"{path}\" --background")
@@ -173,72 +173,78 @@ fn enable_startup_approved() -> std::io::Result<()> {
         _ => Ok(()),
     }
 }
-pub fn read_autostart() -> std::io::Result<bool> {
-    use winreg::{
-        RegKey,
-        enums::{HKEY_CURRENT_USER, KEY_READ},
-    };
-    let key = match RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
-    {
-        Ok(k) => k,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    match key.get_value::<String, _>("NexPanel") {
-        Ok(v) if v.trim().is_empty() => Ok(false),
-        Ok(v) if !autostart_matches(&v, &std::env::current_exe()?.to_string_lossy()) => Ok(false),
-        Ok(_) => Ok(startup_approved_data()?.is_none_or(|d| startup_approved_enabled(&d))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-pub fn write_autostart(enabled: bool) -> std::io::Result<()> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
-    if enabled {
-        key.set_value(
-            "NexPanel",
-            &autostart_command(&std::env::current_exe()?.to_string_lossy()),
-        )?;
-        enable_startup_approved()
-    } else {
-        match key.delete_value("NexPanel") {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            r => r,
+/// Autostart through `HKCU\...\Run` plus the Task Manager switch in `StartupApproved\Run`.
+pub struct SystemAutostart;
+impl Autostart for SystemAutostart {
+    type Saved = Option<winreg::RegValue>;
+    fn read() -> std::io::Result<bool> {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_CURRENT_USER, KEY_READ},
+        };
+        let key = match RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
+        {
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        match key.get_value::<String, _>("NexPanel") {
+            Ok(v) if v.trim().is_empty() => Ok(false),
+            Ok(v) if !autostart_matches(&v, &std::env::current_exe()?.to_string_lossy()) => {
+                Ok(false)
+            }
+            Ok(_) => Ok(startup_approved_data()?.is_none_or(|d| startup_approved_enabled(&d))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
         }
     }
-}
-pub type AutostartValue = Option<winreg::RegValue>;
-pub fn autostart_value() -> std::io::Result<AutostartValue> {
-    use winreg::{
-        RegKey,
-        enums::{HKEY_CURRENT_USER, KEY_READ},
-    };
-    let key = match RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
-    {
-        Ok(key) => key,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    match key.get_raw_value("NexPanel") {
-        Ok(value) => Ok(Some(value)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    fn write(enabled: bool) -> std::io::Result<()> {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+        if enabled {
+            key.set_value(
+                "NexPanel",
+                &autostart_command(&std::env::current_exe()?.to_string_lossy()),
+            )?;
+            enable_startup_approved()
+        } else {
+            match key.delete_value("NexPanel") {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            }
+        }
     }
-}
-pub fn restore_autostart(value: AutostartValue) -> std::io::Result<()> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
-    match value {
-        Some(value) => key.set_raw_value("NexPanel", &value),
-        None => match key.delete_value("NexPanel") {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        },
+    fn saved() -> std::io::Result<Self::Saved> {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_CURRENT_USER, KEY_READ},
+        };
+        let key = match RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
+        {
+            Ok(key) => key,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        match key.get_raw_value("NexPanel") {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn restore(value: Self::Saved) -> std::io::Result<()> {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+        match value {
+            Some(value) => key.set_raw_value("NexPanel", &value),
+            None => match key.delete_value("NexPanel") {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+        }
     }
 }
 
@@ -255,6 +261,14 @@ pub fn report_shutdown_error(error: &str) {
             w!("NexPanel – Einstellungen nicht gespeichert"),
             MB_OK | MB_ICONERROR,
         );
+    }
+}
+
+/// Balloon through the tray icon (the shell has no other notification channel here).
+pub struct SystemNotifier;
+impl Notifier for SystemNotifier {
+    fn notify(title: &str, text: &str) -> bool {
+        crate::tray::notify(title, text)
     }
 }
 
@@ -283,10 +297,10 @@ pub struct Instance {
     mutex: windows::Win32::Foundation::HANDLE,
     open: windows::Win32::Foundation::HANDLE,
 }
-impl Instance {
+impl SingleInstance for Instance {
     /// With `signal_open` a second instance asks the running one to open its panel;
     /// without it (autostart `--background`) it exits silently.
-    pub fn acquire(signal_open: bool) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+    fn acquire(signal_open: bool) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         use windows::{
             Win32::{
                 Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
@@ -315,7 +329,7 @@ impl Instance {
             Ok(Some(Self { mutex, open }))
         }
     }
-    pub fn open_requested(&self) -> bool {
+    fn open_requested(&self) -> bool {
         unsafe {
             windows::Win32::System::Threading::WaitForSingleObject(self.open, 0)
                 == windows::Win32::Foundation::WAIT_OBJECT_0

@@ -6,7 +6,7 @@ use nexpanel::{
     hotkey_sync::{HotkeyControl, Want},
     meter,
     nexsearch::NexCommand,
-    platform,
+    platform::{self, Autostart, Notifier, SingleInstance, SystemAutostart, SystemNotifier},
     popup_state::{Action, Event, Popup, State},
     services::{self, AudioCommand, DisplayCommand, system::SystemCommand},
     settings_worker::{self, Command, Outstanding},
@@ -241,7 +241,7 @@ fn update_timers(
         if !a.window().is_visible() {
             a.set_tab(TAB_TIMER);
         }
-        if !tray::notify("NexPanel", "Timer abgelaufen") {
+        if !SystemNotifier::notify("NexPanel", "Timer abgelaufen") {
             platform::alarm();
         }
     }
@@ -457,7 +457,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(c) => println!("Konfiguration: {c:?}"),
             Err(e) => println!("Konfigurationsfehler (unverändert): {e}"),
         };
-        println!("Autostart (gelesen): {:?}", platform::read_autostart());
+        println!("Autostart (gelesen): {:?}", SystemAutostart::read());
         return Ok(());
     }
     // Started by the updater: the old instance still holds the single-instance mutex until it
@@ -467,7 +467,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         platform::wait_for_process_exit(pid, Duration::from_secs(15));
     }
-    #[cfg(windows)]
     let instance = if capture_mode {
         None
     } else {
@@ -807,7 +806,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(text) = &effect.balloon {
                 // One balloon so the user learns that the hotkey is missing; the settings tab
                 // keeps the explanation.
-                tray::notify("NexPanel", text);
+                SystemNotifier::notify("NexPanel", text);
             }
         }
     });
@@ -1241,7 +1240,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tick_update_check(&a);
                 }
             }
-            #[cfg(windows)]
             if instance.as_ref().is_some_and(|i| i.open_requested()) {
                 dispatch(&a, &tick_popup, Event::ShowRequested, ms());
             }

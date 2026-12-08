@@ -101,6 +101,33 @@ pub fn pick_icon_px(wanted: u32) -> u32 {
         .unwrap_or(32)
 }
 
+/// Autostart entry of the current user. `Saved` is whatever the backend needs to put the entry
+/// back exactly as it was (the raw Run value on Windows), so a failed settings save can be
+/// rolled back.
+pub trait Autostart {
+    type Saved;
+    /// True if the entry exists, points at the running executable and is not switched off.
+    fn read() -> std::io::Result<bool>;
+    fn write(enabled: bool) -> std::io::Result<()>;
+    /// Current raw state, taken before `write` for a later `restore`.
+    fn saved() -> std::io::Result<Self::Saved>;
+    fn restore(saved: Self::Saved) -> std::io::Result<()>;
+}
+
+/// Guard that keeps a second copy of the app from running next to the first one.
+pub trait SingleInstance: Sized {
+    /// `Ok(None)` means another instance already runs. With `signal_open` it is asked to open
+    /// its panel; without it (autostart `--background`) the second instance exits silently.
+    fn acquire(signal_open: bool) -> Result<Option<Self>, Box<dyn std::error::Error>>;
+    /// True once after a second instance asked this one to open its panel.
+    fn open_requested(&self) -> bool;
+}
+
+/// User-visible notification. Returns false if it could not be shown.
+pub trait Notifier {
+    fn notify(title: &str, text: &str) -> bool;
+}
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
