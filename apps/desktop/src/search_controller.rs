@@ -454,7 +454,7 @@ mod tests {
         let ui: String = include_str!("../ui/main.slint")
             .split_whitespace()
             .collect();
-        let hotkeys: Vec<String> = nexpanel::config::SearchHotkey::ALL
+        let hotkeys: Vec<String> = nexpanel::config::SearchHotkey::WINDOWS
             .iter()
             .map(|h| format!("\"{}\"", h.hotkey().label_with("Win")))
             .collect();

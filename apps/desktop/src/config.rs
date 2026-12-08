@@ -85,18 +85,42 @@ impl Accent {
     }
 }
 /// Global hotkey that opens NexSearch. PowerToys Run and others often own Alt+Space, so there
-/// are alternatives; changing it re-registers at runtime.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// are alternatives; changing it re-registers at runtime. Which choices exist depends on the
+/// system ([`ALL`](Self::ALL)); every variant stays readable in a settings file from any system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchHotkey {
-    #[default]
     AltSpace,
     CtrlAltSpace,
     WinAltSpace,
+    /// Super+Space (Linux default).
+    SuperSpace,
+    /// Ctrl+Space (Linux alternative).
+    CtrlSpace,
+}
+impl Default for SearchHotkey {
+    /// Alt+Space on Windows. Not on Linux: GNOME and KDE use it for the window menu.
+    fn default() -> Self {
+        Self::ALL[0]
+    }
 }
 impl SearchHotkey {
-    /// Order of the entries in the settings dropdown.
-    pub const ALL: [SearchHotkey; 3] = [Self::AltSpace, Self::CtrlAltSpace, Self::WinAltSpace];
+    /// Choices on Windows, in the order of the settings dropdown (unchanged since 0.2).
+    pub const WINDOWS: [SearchHotkey; 3] = [Self::AltSpace, Self::CtrlAltSpace, Self::WinAltSpace];
+    /// Choices on Linux; the first one is the default.
+    pub const LINUX: [SearchHotkey; 5] = [
+        Self::SuperSpace,
+        Self::CtrlSpace,
+        Self::AltSpace,
+        Self::CtrlAltSpace,
+        Self::WinAltSpace,
+    ];
+    /// Order of the entries in the settings dropdown; the first one is the default.
+    #[cfg(target_os = "linux")]
+    pub const ALL: [SearchHotkey; 5] = Self::LINUX;
+    /// Order of the entries in the settings dropdown; the first one is the default.
+    #[cfg(not(target_os = "linux"))]
+    pub const ALL: [SearchHotkey; 3] = Self::WINDOWS;
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|h| *h == self).unwrap_or(0)
     }
@@ -112,6 +136,8 @@ impl SearchHotkey {
             Self::AltSpace => Modifiers::ALT,
             Self::CtrlAltSpace => Modifiers::CTRL | Modifiers::ALT,
             Self::WinAltSpace => Modifiers::SUPER | Modifiers::ALT,
+            Self::SuperSpace => Modifiers::SUPER,
+            Self::CtrlSpace => Modifiers::CTRL,
         };
         Hotkey {
             modifiers,
@@ -150,6 +176,18 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+/// Like [`lenient_enum`], and a choice outside [`SearchHotkey::ALL`] (a settings file from the
+/// other system) becomes the default.
+fn lenient_hotkey<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SearchHotkey, D::Error> {
+    let hotkey: SearchHotkey = lenient_enum(deserializer)?;
+    Ok(if SearchHotkey::ALL.contains(&hotkey) {
+        hotkey
+    } else {
+        SearchHotkey::default()
+    })
 }
 /// Valid hex colors are normalized to `#rrggbb`; everything else (also non-strings) becomes None.
 fn lenient_hex<'de, D: serde::Deserializer<'de>>(
@@ -202,8 +240,8 @@ pub struct Config {
     /// NexSearch (hotkey and search window) is on (default). Off releases the hotkey.
     #[serde(deserialize_with = "lenient_true")]
     pub search_enabled: bool,
-    /// Global hotkey for NexSearch (default Alt+Space).
-    #[serde(deserialize_with = "lenient_enum")]
+    /// Global hotkey for NexSearch (default Alt+Space on Windows, Super+Space on Linux).
+    #[serde(deserialize_with = "lenient_hotkey")]
     pub search_hotkey: SearchHotkey,
     /// Where the NexSearch window opens (default: vertically centered).
     #[serde(deserialize_with = "lenient_enum")]
@@ -533,7 +571,7 @@ mod search_tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, br#"{"autostart":true}"#).unwrap();
         let config = load(&path).unwrap();
-        assert_eq!(config.search_hotkey, SearchHotkey::AltSpace);
+        assert_eq!(config.search_hotkey, SearchHotkey::default());
         assert_eq!(config.search_position, SearchPosition::Center);
     }
     #[test]
@@ -565,7 +603,7 @@ mod search_tests {
             )
             .unwrap();
             let config = load(&path).unwrap();
-            assert_eq!(config.search_hotkey, SearchHotkey::AltSpace, "{raw}");
+            assert_eq!(config.search_hotkey, SearchHotkey::default(), "{raw}");
             assert_eq!(config.search_position, SearchPosition::Center, "{raw}");
             assert!(config.autostart);
         }
@@ -578,8 +616,8 @@ mod search_tests {
         for p in SearchPosition::ALL {
             assert_eq!(SearchPosition::from_index(p.index() as i32), p);
         }
-        assert_eq!(SearchHotkey::from_index(-1), SearchHotkey::AltSpace);
-        assert_eq!(SearchHotkey::from_index(99), SearchHotkey::AltSpace);
+        assert_eq!(SearchHotkey::from_index(-1), SearchHotkey::default());
+        assert_eq!(SearchHotkey::from_index(99), SearchHotkey::default());
         assert_eq!(SearchPosition::from_index(7), SearchPosition::Center);
     }
     #[test]
@@ -588,16 +626,67 @@ mod search_tests {
             .iter()
             .map(|h| h.hotkey().label())
             .collect();
-        assert_eq!(labels[0], "Alt+Leertaste");
-        assert_eq!(labels[1], "Strg+Alt+Leertaste");
-        assert_eq!(
-            labels[2],
-            format!("{}+Alt+Leertaste", crate::platform::UI.super_key)
-        );
         let mut sorted = labels.clone();
         sorted.sort();
         sorted.dedup();
-        assert_eq!(sorted.len(), 3);
+        assert_eq!(sorted.len(), SearchHotkey::ALL.len());
+        let windows: Vec<String> = SearchHotkey::WINDOWS
+            .iter()
+            .map(|h| h.hotkey().label_with("Win"))
+            .collect();
+        assert_eq!(
+            windows,
+            ["Alt+Leertaste", "Strg+Alt+Leertaste", "Win+Alt+Leertaste"]
+        );
+    }
+    #[test]
+    fn default_hotkey_is_the_first_choice_of_the_system() {
+        assert_eq!(SearchHotkey::default(), SearchHotkey::ALL[0]);
+        #[cfg(windows)]
+        assert_eq!(SearchHotkey::default(), SearchHotkey::AltSpace);
+        #[cfg(target_os = "linux")]
+        {
+            // Alt+Space is the window menu of GNOME and KDE (decision 7).
+            assert_eq!(SearchHotkey::default(), SearchHotkey::SuperSpace);
+            assert!(!SearchHotkey::LINUX[..2].contains(&SearchHotkey::AltSpace));
+            assert_eq!(SearchHotkey::LINUX.len(), SearchHotkey::ALL.len());
+        }
+    }
+    #[test]
+    fn every_choice_of_either_system_stays_readable() {
+        for (raw, expected) in [
+            ("alt_space", SearchHotkey::AltSpace),
+            ("ctrl_alt_space", SearchHotkey::CtrlAltSpace),
+            ("win_alt_space", SearchHotkey::WinAltSpace),
+        ] {
+            let config: Config =
+                serde_json::from_str(&format!(r#"{{"search_hotkey":"{raw}"}}"#)).unwrap();
+            assert_eq!(config.search_hotkey, expected, "{raw}");
+        }
+        // Linux-only choices: kept where they exist, the default where they do not.
+        for (raw, expected) in [
+            ("super_space", SearchHotkey::SuperSpace),
+            ("ctrl_space", SearchHotkey::CtrlSpace),
+        ] {
+            let config: Config =
+                serde_json::from_str(&format!(r#"{{"search_hotkey":"{raw}"}}"#)).unwrap();
+            let wanted = if SearchHotkey::ALL.contains(&expected) {
+                expected
+            } else {
+                SearchHotkey::default()
+            };
+            assert_eq!(config.search_hotkey, wanted, "{raw}");
+        }
+    }
+    #[test]
+    fn linux_hotkeys_use_super_and_ctrl_with_space() {
+        let super_space = SearchHotkey::SuperSpace.hotkey();
+        assert_eq!(super_space.modifiers, Modifiers::SUPER);
+        assert_eq!(super_space.key, Key::Space);
+        let ctrl_space = SearchHotkey::CtrlSpace.hotkey();
+        assert_eq!(ctrl_space.modifiers, Modifiers::CTRL);
+        assert_eq!(ctrl_space.label(), "Strg+Leertaste");
+        assert_eq!(super_space.label_with("Super"), "Super+Leertaste");
     }
 }
 #[cfg(test)]
