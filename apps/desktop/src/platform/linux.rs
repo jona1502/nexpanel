@@ -1,11 +1,78 @@
-//! Linux backend of the platform layer: XDG autostart and the single-instance guard. Window
-//! placement, tray notifications and the like are still no-ops here until their phases land.
+//! Linux backend of the platform layer: XDG autostart, the single-instance guard and the popup
+//! placement. Notifications are still a no-op here.
 pub use super::linux_instance::Instance;
-use super::{Autostart, Notifier, desktop_tools, process_wait, xdg_autostart};
-use std::{io, path::PathBuf};
+use super::{
+    Anchor, Autostart, Notifier, desktop_tools, placement, popup_bounds_at, process_wait, x11,
+    xdg_autostart,
+};
+use std::{cell::Cell, io, path::PathBuf, sync::Mutex, time::Instant};
 
 pub fn hide_from_alt_tab(_: &slint::Window) {}
-pub fn position(_: &slint::Window) {}
+
+/// The position the last tray click reported and when it came.
+static TRAY_CLICK: Mutex<Option<((i32, i32), Instant)>> = Mutex::new(None);
+
+/// Remembers where the tray host says the user clicked (`Activate(x, y)`), for the next
+/// `position`.
+pub fn note_tray_click(x: i32, y: i32) {
+    if let Ok(mut click) = TRAY_CLICK.lock() {
+        *click = Some(((x, y), Instant::now()));
+    }
+}
+
+/// The click position if it is usable (see `placement::usable_click`); used up by the call.
+fn take_tray_click() -> Option<(i32, i32)> {
+    let (point, at) = TRAY_CLICK.lock().ok()?.take()?;
+    placement::usable_click(point, at.elapsed())
+}
+
+thread_local! {
+    /// Where the popup attached while it is shown (UI thread).
+    static ANCHOR: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+}
+
+/// Places the popup panel: next to the tray click, else next to the pointer, else in the corner
+/// of the primary monitor beside its panel. Like on Windows it is called before and after the
+/// first show and when the scale changes; the attachment point is kept while the window is
+/// visible. Needs the X11 backend (XWayland in a Wayland session, where only the first two work
+/// as far as the compositor feeds them to X clients).
+pub fn position(window: &slint::Window) {
+    use slint::winit_030::WinitWindowAccessor;
+    let visible = window.is_visible();
+    let click = if visible { None } else { take_tray_click() };
+    if click.is_some() {
+        // The first show creates the native window only after this call: keep the click for
+        // the call that follows the show.
+        ANCHOR.set(click);
+    }
+    let Some((monitors, primary)) = x11::monitors(window) else {
+        return;
+    };
+    let x = x11::query();
+    // XWayland sees the pointer only over X11 windows; over the panel it is stale.
+    let trust_pointer = std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
+    let anchor = placement::anchor_point(visible, ANCHOR.get(), click, x.pointer, trust_pointer);
+    ANCHOR.set(anchor);
+    let Some(selection) = placement::select(&monitors, anchor, primary, x.workarea) else {
+        return;
+    };
+    let point =
+        anchor.unwrap_or_else(|| placement::corner_point(selection.monitor, selection.work));
+    let bounds = popup_bounds_at(selection.work, Anchor::Point(point), selection.scale);
+    let size = slint::PhysicalSize::new(bounds.physical_size.0, bounds.physical_size.1);
+    if window.size() != size {
+        window.set_size(size);
+    }
+    window.with_winit_window(|native| {
+        let desired = slint::winit_030::winit::dpi::PhysicalPosition::new(
+            bounds.position.0,
+            bounds.position.1,
+        );
+        if native.outer_position().ok() != Some(desired) {
+            native.set_outer_position(desired);
+        }
+    });
+}
 /// Timer alarm sound through the desktop's sound theme (`canberra-gtk-play`, `paplay`,
 /// `pw-play`); not waiting for it, terminal bell if no player exists.
 pub fn alarm() {
@@ -71,9 +138,6 @@ impl Notifier for SystemNotifier {
     }
 }
 
-/// Blocks until process `pid` has exited, at most `timeout`. Returns `true` when it is gone
-/// (also when it never existed) and `false` on timeout. Polls, because a process that is not
-/// our child cannot be waited for (`pidfd_open` would need a newer kernel than the baseline).
 pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
     // pid 0 and negative values would address a whole process group in `kill`.
     let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {
