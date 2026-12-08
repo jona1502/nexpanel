@@ -1,6 +1,7 @@
 use crate::hotkey::{Hotkey, MOD_ALT, MOD_CONTROL, MOD_WIN, VK_SPACE};
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsString,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -230,11 +231,72 @@ impl Config {
     }
 }
 /// Resolve on a background worker; no filesystem access occurs here.
+#[cfg(windows)]
 pub fn default_path() -> io::Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA fehlt"))?;
     Ok(PathBuf::from(base).join("NexPanel").join("settings.json"))
+}
+/// `$XDG_CONFIG_HOME/nexpanel/settings.json`, falling back to `~/.config`.
+/// Resolve on a background worker; no filesystem access occurs here.
+#[cfg(not(windows))]
+pub fn default_path() -> io::Result<PathBuf> {
+    xdg_config_path(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+/// Log directory: `%LOCALAPPDATA%\NexPanel\logs` next to `settings.json` on Windows,
+/// `$XDG_STATE_HOME/nexpanel/logs` (fallback `~/.local/state`) elsewhere.
+pub fn default_log_dir() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let settings = default_path()?;
+        settings
+            .parent()
+            .map(|dir| dir.join("logs"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Einstellungsordner fehlt"))
+    }
+    #[cfg(not(windows))]
+    {
+        xdg_state_log_dir(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+    }
+}
+/// XDG Base Directory spec: a variable that is empty or not an absolute path is ignored.
+#[cfg_attr(windows, allow(dead_code))]
+fn xdg_base(
+    xdg: Option<OsString>,
+    home: Option<OsString>,
+    fallback: &[&str],
+) -> io::Result<PathBuf> {
+    let absolute = |value: OsString| {
+        let path = PathBuf::from(value);
+        path.is_absolute().then_some(path)
+    };
+    if let Some(dir) = xdg.and_then(absolute) {
+        return Ok(dir);
+    }
+    let mut dir = home.and_then(absolute).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "weder XDG-Verzeichnis noch HOME gesetzt",
+        )
+    })?;
+    dir.extend(fallback);
+    Ok(dir)
+}
+#[cfg_attr(windows, allow(dead_code))]
+fn xdg_config_path(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    Ok(xdg_base(xdg, home, &[".config"])?
+        .join("nexpanel")
+        .join("settings.json"))
+}
+#[cfg_attr(windows, allow(dead_code))]
+fn xdg_state_log_dir(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    Ok(xdg_base(xdg, home, &[".local", "state"])?
+        .join("nexpanel")
+        .join("logs"))
 }
 /// A malformed existing file is an error, never silently replaced.
 pub fn load(path: &Path) -> io::Result<Config> {
@@ -569,6 +631,57 @@ mod update_tests {
             let config = load(&path).unwrap();
             assert_eq!(config.last_update_check, 0, "{raw}");
             assert!(config.autostart);
+        }
+    }
+
+    fn abs(parts: &[&str]) -> PathBuf {
+        let mut path = std::env::temp_dir();
+        path.extend(parts);
+        path
+    }
+
+    #[test]
+    fn xdg_config_prefers_xdg_config_home() {
+        let xdg = abs(&["cfg"]);
+        let path = xdg_config_path(Some(xdg.clone().into()), Some(abs(&["home"]).into())).unwrap();
+        assert_eq!(path, xdg.join("nexpanel").join("settings.json"));
+    }
+
+    #[test]
+    fn xdg_config_falls_back_to_home_dot_config() {
+        let home = abs(&["home"]);
+        for xdg in [None, Some(OsString::new()), Some("relative/dir".into())] {
+            let path = xdg_config_path(xdg, Some(home.clone().into())).unwrap();
+            assert_eq!(
+                path,
+                home.join(".config").join("nexpanel").join("settings.json")
+            );
+        }
+    }
+
+    #[test]
+    fn xdg_state_log_dir_follows_xdg_state_home_or_local_state() {
+        let state = abs(&["state"]);
+        let home = abs(&["home"]);
+        assert_eq!(
+            xdg_state_log_dir(Some(state.clone().into()), Some(home.clone().into())).unwrap(),
+            state.join("nexpanel").join("logs")
+        );
+        assert_eq!(
+            xdg_state_log_dir(Some(OsString::new()), Some(home.clone().into())).unwrap(),
+            home.join(".local")
+                .join("state")
+                .join("nexpanel")
+                .join("logs")
+        );
+    }
+
+    #[test]
+    fn xdg_without_usable_base_is_not_found() {
+        for home in [None, Some(OsString::new()), Some("relative".into())] {
+            let error = xdg_config_path(None, home.clone()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(xdg_state_log_dir(None, home).is_err());
         }
     }
 }
