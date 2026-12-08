@@ -6,8 +6,6 @@ pub mod hotkey_sync;
 pub mod logging;
 pub mod meter;
 pub mod nexsearch;
-// Pure logic is shared; its only callers are the Windows backends until the Linux ones land.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub mod platform;
 pub mod popup_state;
 pub mod search_window;
