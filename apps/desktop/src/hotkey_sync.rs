@@ -3,7 +3,8 @@
 //!
 //! Tray balloons: only a problem at program start or after a hotkey change while the switch is
 //! on may show one. Turning the switch on never does (the settings hint is enough), and neither
-//! does a missing hotkey window or anything while the switch is off.
+//! does a missing hotkey window, anything while the switch is off, or the hotkey going back to
+//! the saved value after a failed save.
 use crate::{
     config::SearchHotkey,
     hotkey::{HotkeyBackend, HotkeyManager, HotkeyStatus},
@@ -26,6 +27,9 @@ pub enum Applied {
 pub struct Want {
     pub enabled: bool,
     pub hotkey: SearchHotkey,
+    /// The user caused this (a click). A state reported back by the settings worker is not:
+    /// it may only revert a failed save, which must stay silent.
+    pub user_action: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +40,9 @@ pub enum Action {
 }
 
 /// Pure decision: what to do and what is applied afterwards. The hotkey only counts while on.
+/// Only a changed choice (or the first one) registers: saving unrelated settings must neither
+/// retry a conflicting hotkey nor show its balloon again. A balloon is allowed for the first
+/// choice (program start) and for a hotkey change the user made.
 pub fn decide(applied: Applied, want: Want) -> (Action, Applied) {
     if !want.enabled {
         return match applied {
@@ -47,7 +54,13 @@ pub fn decide(applied: Applied, want: Want) -> (Action, Applied) {
     match applied {
         Applied::On(current) if current == want.hotkey => (Action::Nothing, next),
         Applied::Off => (Action::Register { balloon: false }, next),
-        Applied::Unset | Applied::On(_) => (Action::Register { balloon: true }, next),
+        Applied::Unset => (Action::Register { balloon: true }, next),
+        Applied::On(_) => (
+            Action::Register {
+                balloon: want.user_action,
+            },
+            next,
+        ),
     }
 }
 
@@ -78,6 +91,7 @@ impl HotkeyControl {
         window_error: Option<HotkeyStatus>,
         want: Want,
     ) -> Option<SyncEffect> {
+        let was_on = matches!(self.applied, Applied::On(_));
         let (action, next) = decide(self.applied, want);
         self.applied = next;
         match action {
@@ -90,7 +104,8 @@ impl HotkeyControl {
                     status: String::new(),
                     warning: false,
                     balloon: None,
-                    released: true,
+                    // Only a hotkey that was on can have a search window to close.
+                    released: was_on,
                 })
             }
             Action::Register { balloon } => {
@@ -164,7 +179,18 @@ mod tests {
         (HotkeyControl::default(), m, log)
     }
     fn want(enabled: bool, hotkey: SearchHotkey) -> Want {
-        Want { enabled, hotkey }
+        Want {
+            enabled,
+            hotkey,
+            user_action: true,
+        }
+    }
+    /// A state reported back by the settings worker, not caused by a click.
+    fn snap(enabled: bool, hotkey: SearchHotkey) -> Want {
+        Want {
+            user_action: false,
+            ..want(enabled, hotkey)
+        }
     }
 
     #[test]
@@ -178,6 +204,8 @@ mod tests {
             (On(A), want(true, A), Nothing, On(A)),
             (On(A), want(true, C), Register { balloon: true }, On(C)),
             (On(A), want(false, A), Release, Off),
+            (Unset, snap(true, A), Register { balloon: true }, On(A)),
+            (On(C), snap(true, A), Register { balloon: false }, On(A)),
         ];
         for (applied, w, action, next) in cases {
             assert_eq!(decide(applied, w), (action, next), "{applied:?} {w:?}");
@@ -192,10 +220,26 @@ mod tests {
         assert_eq!(log.borrow().registered, vec![Hotkey::ALT_SPACE]);
     }
     #[test]
+    fn snapshot_reverting_the_hotkey_stays_silent_but_start_conflict_balloons() {
+        let (mut ctl, mut m, _) = rig(vec![Ok(()), Ok(()), TAKEN]);
+        ctl.sync(Some(&mut m), None, want(true, A));
+        ctl.sync(Some(&mut m), None, want(true, C));
+        let e = ctl.sync(Some(&mut m), None, snap(true, A)).unwrap();
+        assert!(e.warning && e.balloon.is_none(), "save failed: hint only");
+        let (mut ctl, mut m, _) = rig(vec![TAKEN]);
+        let e = ctl.sync(Some(&mut m), None, snap(true, A)).unwrap();
+        assert!(e.balloon.is_some(), "first snapshot is the start");
+        let (mut ctl, mut m, _) = rig(vec![Ok(()), TAKEN]);
+        ctl.sync(Some(&mut m), None, snap(true, A));
+        let e = ctl.sync(Some(&mut m), None, want(true, C)).unwrap();
+        assert!(e.balloon.is_some(), "user changed the hotkey");
+    }
+    #[test]
     fn disabled_start_never_registers() {
         let (mut ctl, mut m, log) = rig(vec![]);
         let e = ctl.sync(Some(&mut m), None, want(false, A)).unwrap();
         assert_eq!((e.status.as_str(), e.warning, e.balloon), ("", false, None));
+        assert!(!e.released, "nothing was shown, nothing to close");
         assert!(log.borrow().registered.is_empty() && !ctl.accepts_hotkey());
     }
     #[test]

@@ -306,6 +306,7 @@ Alle Handtests dieses Abschnitts sind **nicht ausgeführt**: Sie starten die App
 | S25 | „Einstellungen zurücksetzen“ bei ausgeschaltetem Schalter | Schalter an, Kürzel registriert |
 | S26 | `settings.json` ohne Feld bzw. mit `"search_enabled":"nein"` | Schalter an, übrige Werte erhalten; unlesbare Datei: Standardwerte, ebenfalls an |
 | S27 | Zweimal schnell hintereinander aus/an klicken | Endzustand „an“, Log zeigt je Einschalten höchstens eine Registrierung, keine Sprechblase |
+| S28 | Testprofil: `settings.json` durch ein gleichnamiges Verzeichnis ersetzen, Kürzel im Dropdown auf eine belegte Kombination wechseln | Fehlertext, Dropdown springt zurück; **keine** zusätzliche Sprechblase beim Zurückstellen (nur Orange-Hinweis im Tab, falls das alte Kürzel belegt ist) |
 
 Nicht von Hand auslösbar und deshalb als nicht getestet vermerkt: Schließen eines offenen Suchfensters beim Ausschalten (es schließt sich schon beim Fokusverlust, den der Klick im Panel auslöst), ein bereits eingereihter Tastendruck beim Ausschalten und ein Kürzelwechsel bei ausgeschaltetem Schalter (Dropdown dann gesperrt; nur durch `hotkey_sync::tests` abgedeckt). `SearchController::close` und der Gate-Check im Handler haben keinen automatischen Test (brauchen ein Fenster).
 

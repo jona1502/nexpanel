@@ -785,6 +785,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (hotkey, search, gate) = (hotkey.clone(), search.clone(), search_gate.clone());
         let control = RefCell::new(HotkeyControl::default());
         move |app, want| {
+            // Only a changed choice (or the first one) registers: saving unrelated settings must
+            // neither retry a conflicting hotkey nor show its balloon again (`hotkey_sync::decide`).
             let (effect, accepts) = {
                 let mut manager = hotkey.borrow_mut();
                 let mut control = control.borrow_mut();
@@ -895,6 +897,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Want {
                         enabled: a.get_search_enabled(),
                         hotkey: SearchHotkey::from_index(a.get_hotkey_index()),
+                        user_action: true,
                     },
                 );
             }
@@ -1200,6 +1203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Want {
                         enabled: s.config.search_enabled,
                         hotkey: s.config.search_hotkey,
+                        user_action: false,
                     },
                 );
                 // First snapshot only: restore the remembered tab unless an override
