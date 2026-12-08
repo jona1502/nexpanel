@@ -210,7 +210,7 @@ mod stub;
 pub use stub::*;
 // Pure and `std`-only, so its tests also run on the Windows host.
 #[cfg(any(target_os = "linux", test))]
-mod xdg_autostart;
+pub(crate) mod xdg_autostart;
 
 #[cfg(test)]
 mod tests {

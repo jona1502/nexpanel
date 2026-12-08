@@ -338,6 +338,29 @@ fn xdg_base(
 pub fn xdg_config_home(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
     xdg_base(xdg, home, &[".config"])
 }
+/// `$XDG_DATA_HOME` (fallback `~/.local/share`): user data such as `applications/`.
+pub fn xdg_data_home(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    xdg_base(xdg, home, &[".local", "share"])
+}
+/// `$XDG_DATA_DIRS`: the system data directories in priority order. Entries that are not
+/// absolute paths are ignored; unset or empty gives the spec default `/usr/local/share:/usr/share`.
+pub fn xdg_data_dirs(xdg: Option<OsString>) -> Vec<PathBuf> {
+    let listed: Vec<PathBuf> = xdg
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default()
+        .split(':')
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .collect();
+    if listed.is_empty() {
+        return vec![
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ];
+    }
+    listed
+}
 /// `$XDG_RUNTIME_DIR` if it is an absolute path. The spec has no fallback for it; callers
 /// that need one must create a private directory themselves.
 #[cfg_attr(windows, allow(dead_code))]
@@ -752,6 +775,49 @@ mod update_tests {
         path
     }
 
+    #[test]
+    fn xdg_data_home_prefers_xdg_data_home_or_local_share() {
+        let (data, home) = (abs(&["data"]), abs(&["home"]));
+        assert_eq!(
+            xdg_data_home(Some(data.clone().into()), Some(home.clone().into())).unwrap(),
+            data
+        );
+        for xdg in [None, Some(OsString::new()), Some("relative/dir".into())] {
+            assert_eq!(
+                xdg_data_home(xdg, Some(home.clone().into())).unwrap(),
+                home.join(".local").join("share")
+            );
+        }
+        assert!(xdg_data_home(None, None).is_err());
+    }
+
+    #[test]
+    fn xdg_data_dirs_default_when_unset_empty_or_unusable() {
+        let default = vec![
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ];
+        for xdg in [
+            None,
+            Some(OsString::new()),
+            Some("relative:also/relative".into()),
+        ] {
+            assert_eq!(xdg_data_dirs(xdg), default);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xdg_data_dirs_keeps_the_absolute_entries_in_order() {
+        assert_eq!(
+            xdg_data_dirs(Some("/a:rel:/b/c::/d".into())),
+            [
+                PathBuf::from("/a"),
+                PathBuf::from("/b/c"),
+                PathBuf::from("/d")
+            ]
+        );
+    }
     #[test]
     fn xdg_config_prefers_xdg_config_home() {
         let xdg = abs(&["cfg"]);

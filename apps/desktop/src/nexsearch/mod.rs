@@ -91,6 +91,11 @@ impl SearchEngine {
 pub mod appsfolder;
 pub mod calc;
 pub mod commands;
+// Pure and `std`-only, so their tests also run on the Windows host.
+#[cfg(any(target_os = "linux", test))]
+pub mod desktop_entry;
+#[cfg(any(target_os = "linux", test))]
+pub mod desktop_source;
 pub mod launcher;
 
 #[cfg(test)]

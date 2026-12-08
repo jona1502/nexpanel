@@ -185,10 +185,10 @@ pub fn core_engine() -> SearchEngine {
 }
 
 /// The engine of the running app. Providers are not `Send`, so call this on the thread that
-/// queries it. Starts the Start menu index thread.
+/// queries it. Starts the app index thread (Start menu on Windows, `.desktop` files on Linux).
 pub fn build_engine() -> SearchEngine {
     let mut engine = core_engine();
-    engine.add_provider(Box::new(LauncherProvider::start_menu()));
+    engine.add_provider(Box::new(LauncherProvider::system_apps()));
     engine
 }
 
