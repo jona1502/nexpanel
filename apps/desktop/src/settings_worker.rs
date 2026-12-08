@@ -13,6 +13,24 @@ pub struct Snapshot {
     pub error: String,
     pub blocked: bool,
 }
+/// Counts commands sent to the worker that have not been answered by a snapshot yet, so the
+/// UI can ignore snapshots that are already outdated.
+#[derive(Default)]
+pub struct Outstanding(std::cell::Cell<u32>);
+impl Outstanding {
+    /// One more command is on its way.
+    pub fn sent(&self) {
+        self.0.set(self.0.get().saturating_add(1));
+    }
+    /// `count` snapshots were drained at once; true if the newest of them is current
+    /// (no command is left unanswered).
+    pub fn arrived(&self, count: usize) -> bool {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let rest = self.0.get().saturating_sub(count);
+        self.0.set(rest);
+        rest == 0
+    }
+}
 pub fn spawn() -> (
     Sender<Command>,
     Receiver<Snapshot>,
@@ -205,5 +223,30 @@ mod tests {
         assert!(!may_save(true, false));
         assert!(may_save(true, true));
         assert!(may_save(false, false));
+    }
+}
+
+#[cfg(test)]
+mod outstanding_tests {
+    use super::*;
+    #[test]
+    fn snapshot_is_current_only_when_nothing_newer_is_outstanding() {
+        let o = Outstanding::default();
+        assert!(o.arrived(1), "first snapshot answers no command");
+        o.sent();
+        o.sent();
+        assert!(!o.arrived(1), "answer to the first of two commands");
+        assert!(o.arrived(1));
+        o.sent();
+        o.sent();
+        o.sent();
+        assert!(
+            o.arrived(3),
+            "several drained at once: the newest is current"
+        );
+        o.sent();
+        o.sent();
+        assert!(!o.arrived(1));
+        assert!(o.arrived(5), "surplus saturates at zero");
     }
 }

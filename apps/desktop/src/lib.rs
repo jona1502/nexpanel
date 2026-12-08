@@ -2,6 +2,7 @@ pub mod accent;
 pub mod clock;
 pub mod config;
 pub mod hotkey;
+pub mod hotkey_sync;
 pub mod logging;
 pub mod meter;
 pub mod nexsearch;
