@@ -406,6 +406,9 @@ mod win {
 
 #[cfg(target_os = "linux")]
 mod linux;
+// Pure, so its tests also run on the Windows host.
+#[cfg(any(target_os = "linux", test))]
+mod placement;
 #[cfg(target_os = "linux")]
 pub use linux::{copy_text, launch, place_on_cursor_monitor};
 
