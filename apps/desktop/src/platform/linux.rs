@@ -1,9 +1,9 @@
-//! Linux backend of the platform layer: XDG autostart, the single-instance guard and the popup
-//! placement. Notifications are still a no-op here.
+//! Linux backend of the platform layer: XDG autostart, the single-instance guard, the popup
+//! placement and desktop notifications.
 pub use super::linux_instance::Instance;
 use super::{
-    Anchor, Autostart, Notifier, desktop_tools, placement, popup_bounds_at, process_wait, x11,
-    xdg_autostart,
+    Anchor, Autostart, Notifier, desktop_tools, linux_notify, placement, popup_bounds_at,
+    process_wait, x11, xdg_autostart,
 };
 use std::{cell::Cell, io, path::PathBuf, sync::Mutex, time::Instant};
 
@@ -130,14 +130,18 @@ impl Autostart for SystemAutostart {
     }
 }
 
-/// No notification backend yet.
+/// Notifications through `org.freedesktop.Notifications` (see `linux_notify`); a click on one
+/// is reported as `TrayEvent::NotificationClicked`.
 pub struct SystemNotifier;
 impl Notifier for SystemNotifier {
-    fn notify(_: &str, _: &str) -> bool {
-        false
+    fn notify(title: &str, text: &str) -> bool {
+        linux_notify::send(title, text)
     }
 }
 
+/// Blocks until process `pid` has exited, at most `timeout`. Returns `true` when it is gone
+/// (also when it never existed) and `false` on timeout. Polls, because a process that is not
+/// our child cannot be waited for (`pidfd_open` would need a newer kernel than the baseline).
 pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
     // pid 0 and negative values would address a whole process group in `kill`.
     let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {

@@ -235,6 +235,12 @@ pub use stub::*;
 // Pure and `std`-only, so its tests also run on the Windows host.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod xdg_autostart;
+// Arguments of a desktop notification and the click decision; pure.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod notification;
+// The D-Bus client behind `SystemNotifier`.
+#[cfg(target_os = "linux")]
+mod linux_notify;
 // Pure loop and `/proc` parsing behind `wait_for_process_exit`.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod process_wait;
