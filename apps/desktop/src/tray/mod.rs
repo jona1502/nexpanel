@@ -9,7 +9,8 @@ pub enum TrayEvent {
     Open,
     /// Context menu "Einstellungen": open the popup on the settings tab.
     Settings,
-    /// Context menu "Mit Windows starten": flip the autostart setting.
+    /// Context menu entry "Mit Windows starten" (`platform::UI.tray_autostart`): flip the
+    /// autostart setting.
     ToggleAutostart,
     /// Context menu "Beenden".
     Quit,

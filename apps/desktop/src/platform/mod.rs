@@ -118,6 +118,8 @@ pub fn pick_icon_px(wanted: u32) -> u32 {
 pub struct UiStrings {
     /// Label of the autostart switch.
     pub autostart: &'static str,
+    /// Label of the autostart entry in the tray menu.
+    pub tray_autostart: &'static str,
     /// Operating system in the version line of the settings tab.
     pub os_name: &'static str,
     /// Hint below the display list.
@@ -136,6 +138,7 @@ pub struct UiStrings {
 impl UiStrings {
     pub const WINDOWS: Self = Self {
         autostart: "Mit Windows starten (im Tray)",
+        tray_autostart: "Mit Windows starten",
         os_name: "Windows 11",
         brightness_hint: "Ohne DDC/CI oder interne Windows-Helligkeit bleibt ein Display sichtbar, aber nicht regelbar.",
         super_key: "Win",
@@ -147,6 +150,7 @@ impl UiStrings {
     /// Segoe UI is not installed on Linux; the system font avoids a fallback lookup per run.
     pub const LINUX: Self = Self {
         autostart: "Bei der Anmeldung starten (im Tray)",
+        tray_autostart: "Bei der Anmeldung starten",
         os_name: "Linux",
         brightness_hint: "Ohne DDC/CI oder internes Backlight bleibt ein Display sichtbar, aber nicht regelbar.",
         super_key: "Super",
@@ -158,6 +162,7 @@ impl UiStrings {
     /// Neutral wording for systems without a backend.
     pub const GENERIC: Self = Self {
         autostart: "Bei der Anmeldung starten (im Tray)",
+        tray_autostart: "Bei der Anmeldung starten",
         os_name: "unbekanntes System",
         brightness_hint: "Ohne Helligkeitssteuerung bleibt ein Display sichtbar, aber nicht regelbar.",
         super_key: "Super",
@@ -248,6 +253,7 @@ mod tests {
         for strings in [UiStrings::LINUX, UiStrings::GENERIC] {
             for text in [
                 strings.autostart,
+                strings.tray_autostart,
                 strings.os_name,
                 strings.brightness_hint,
                 strings.autostart_command,
@@ -266,6 +272,11 @@ mod tests {
             assert_eq!(strings.font_family, "", "system font instead of Segoe UI");
         }
         assert_eq!(UI.super_key, if cfg!(windows) { "Win" } else { "Super" });
+    }
+
+    #[test]
+    fn windows_tray_menu_wording_is_unchanged() {
+        assert_eq!(UiStrings::WINDOWS.tray_autostart, "Mit Windows starten");
     }
 
     #[test]

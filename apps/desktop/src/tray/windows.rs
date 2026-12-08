@@ -151,7 +151,7 @@ fn anchor_from_wparam(wparam: usize) -> (i32, i32) {
 }
 
 use super::{TrayEvent, contains, guarded};
-use crate::platform::{Area, TRAY_ICON_PNGS};
+use crate::platform::{Area, TRAY_ICON_PNGS, UI};
 use std::{cell::Cell, sync::Mutex, time::Instant};
 use windows::{
     Win32::{
@@ -177,7 +177,7 @@ use windows::{
             },
         },
     },
-    core::{GUID, PCWSTR, w},
+    core::{GUID, HSTRING, PCWSTR, w},
 };
 
 const CLASS_NAME: PCWSTR = w!("NexPanelTrayHost");
@@ -573,7 +573,7 @@ fn track_menu(host: HWND, anchor: (i32, i32), autostart: bool) -> Option<u32> {
             menu,
             MF_STRING | check,
             ID_AUTOSTART as usize,
-            w!("Mit Windows starten"),
+            &HSTRING::from(UI.tray_autostart),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT as usize, w!("Beenden"));
