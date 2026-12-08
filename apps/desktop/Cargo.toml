@@ -35,6 +35,12 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # Pure Rust (no libxcb); already in the lockfile through winit, only the `xkb` request set
 # (detectable auto-repeat) is enabled on top.
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
+# Tray icon (StatusNotifierItem + dbusmenu) without GTK or libappindicator. `async-io` shares the
+# executor zbus already uses in the tree (accessibility); `blocking` is the thread-based API.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+# Desktop notifications (`org.freedesktop.Notifications`) and the logind resume signal over
+# D-Bus; the same zbus the accessibility backend and ksni use, in its blocking flavour.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [build-dependencies]
 slint-build = "=1.18.1"

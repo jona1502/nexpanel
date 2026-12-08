@@ -1377,7 +1377,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let body = tick_body.clone();
         move || wake(&body)
     });
-    if mode != Mode::Normal(true) {
+    // Without a visible tray icon (vanilla GNOME has no StatusNotifierItem host) the panel is
+    // the only way in: show it even for an autostart with `--background`.
+    let tray_missing = tray.as_ref().is_some_and(|tray| !tray.available());
+    if tray_missing {
+        log::warn!(
+            "Kein sichtbares Tray-Icon: das Panel wird beim Start geöffnet (Tray-Unterstützung des Desktops prüfen, z. B. die AppIndicator-Erweiterung in GNOME)"
+        );
+    }
+    if mode != Mode::Normal(true) || tray_missing {
         dispatch(&app, &popup, Event::ShowRequested, ms());
     }
     let capture_error = Rc::new(RefCell::new(None::<String>));

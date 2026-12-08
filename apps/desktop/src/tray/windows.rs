@@ -375,6 +375,10 @@ impl Drop for TrayHost {
 }
 
 impl TrayHost {
+    /// The shell takes the icon (a failed registration is retried, `TaskbarCreated` follows).
+    pub fn available(&self) -> bool {
+        true
+    }
     /// Balloon/toast via the registered icon; see [`notify`].
     pub fn notify(&self, title: &str, text: &str) -> bool {
         notify(title, text)

@@ -1,4 +1,4 @@
-//! Tray icon: the platform backend (`windows`, `stub`) plus the event type they share.
+//! Tray icon: the platform backend (`windows`, `linux`, `stub`) plus the event type they share.
 
 /// What the tray asks the application to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,8 @@ pub enum TrayEvent {
 }
 
 // Shared helpers of the tray backends; the Linux tray will use them, until then only Windows does.
-#[cfg_attr(not(windows), allow(dead_code))]
+// (Now both do; only systems without a tray backend leave them unused.)
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 /// Text of a panic payload (`&str` or `String`, else a placeholder).
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
@@ -33,7 +34,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unbekannte Panik".into())
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 /// Runs `f`, logs a panic instead of unwinding. Returns false if it panicked.
 fn guarded(f: impl FnOnce()) -> bool {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
@@ -58,9 +59,22 @@ fn contains(a: &crate::platform::Area, p: (i32, i32)) -> bool {
 mod windows;
 #[cfg(windows)]
 pub use windows::{TrayHost, icon_rect, is_foreground, notify, tray_pressed};
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{TrayHost, icon_rect, is_foreground, notification_clicked, notify, tray_pressed};
+// Pure and without D-Bus, so the tests of these also run on the Windows host.
+#[cfg(any(target_os = "linux", test))]
+mod linux_bridge;
+#[cfg(any(target_os = "linux", test))]
+mod linux_icon;
+#[cfg(any(target_os = "linux", test))]
+mod linux_menu;
+#[cfg(target_os = "linux")]
+mod linux_resume;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod stub;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use stub::{TrayHost, icon_rect, is_foreground, notify, tray_pressed};
 
 #[cfg(test)]

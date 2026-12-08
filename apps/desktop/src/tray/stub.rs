@@ -11,6 +11,10 @@ impl TrayHost {
     }
 }
 impl TrayHost {
+    /// No tray icon exists on these systems.
+    pub fn available(&self) -> bool {
+        false
+    }
     pub fn notify(&self, _: &str, _: &str) -> bool {
         false
     }
