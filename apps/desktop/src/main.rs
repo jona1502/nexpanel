@@ -350,6 +350,7 @@ pub(crate) fn apply_platform_strings(platform: Platform<'_>) {
     platform.set_autostart_label(strings.autostart.into());
     platform.set_os_name(strings.os_name.into());
     platform.set_brightness_hint(strings.brightness_hint.into());
+    platform.set_updater_available(strings.updater);
 }
 fn set_accent_dots(app: &MainWindow, custom: Option<&str>) {
     app.set_accent_dots(ModelRc::new(VecModel::from(accent_dots(custom))));
@@ -561,7 +562,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     // Update worker: network and installation never run on the UI thread. Not in capture mode.
-    let updates = (!capture_mode).then(|| {
+    // Linux has no in-app updater in v1 (package manager or manual reinstall): no worker, no
+    // checks, and the settings tab hides the card (`Platform.updater-available`).
+    let updates = (!capture_mode && platform::UI.updater).then(|| {
         update_worker::spawn(
             Version::parse(update::CURRENT_VERSION).expect("package version is valid semver"),
             true,

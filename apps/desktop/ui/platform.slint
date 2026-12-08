@@ -7,4 +7,6 @@ export global Platform {
     in property<string> autostart-label: "Mit Windows starten (im Tray)";
     in property<string> os-name: "Windows 11";
     in property<string> brightness-hint: "Ohne DDC/CI oder interne Windows-Helligkeit bleibt ein Display sichtbar, aber nicht regelbar.";
+    // False hides the "Updates" card of the settings tab (no in-app updater on Linux in v1).
+    in property<bool> updater-available: true;
 }

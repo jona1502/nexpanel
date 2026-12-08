@@ -315,7 +315,7 @@ export component MainWindow inherits Window {
  Hint{text:"SUCHFENSTER-POSITION";}
  Dropdown{model:root.position-names;current-index:root.position-index;open:root.dropdown-open&&root.dropdown-kind==2;enabled:root.settings-ready&&root.search-enabled;toggled(x,y,w)=>{root.dd-x=x;root.dd-y=y;root.dd-w=w;root.dd-scroll0=root.scroll-y;root.dropdown-kind=2;root.dropdown-open=!root.dropdown-open;}}
  }}
- Card{VerticalLayout{padding:14px;spacing:10px;
+ if Platform.updater-available: Card{VerticalLayout{padding:14px;spacing:10px;
  Hint{text:@tr("UPDATES");}
  Text{text:@tr("Installierte Version: {}", root.app-version);color:#f3f4f8;font-size:13px;wrap:word-wrap;height:self.preferred-height;}
  Text{text:root.update-status-text;color:root.update-state==8?#ffbc91:#b6bdcc;font-size:12px;wrap:word-wrap;height:self.preferred-height;}

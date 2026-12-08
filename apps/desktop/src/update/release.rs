@@ -225,6 +225,58 @@ mod tests {
         );
     }
 
+    /// Asset names of the Linux release (`scripts/package-linux.sh`, `cargo deb`) for `version`.
+    fn linux_assets(version: &str) -> [String; 4] {
+        let tarball = format!("nexpanel-{version}-linux-x86_64.tar.gz");
+        [
+            format!("{tarball}.sha256"),
+            tarball,
+            format!("nexpanel_{version}-1_amd64.deb"),
+            format!("nexpanel_{version}-1_amd64.deb.sha256"),
+        ]
+    }
+
+    #[test]
+    fn linux_assets_never_match_the_windows_package() {
+        for version in ["0.3.0", "1.0.0-rc.1"] {
+            let windows = package_name(version);
+            let windows_hash = format!("{windows}.sha256");
+            for name in linux_assets(version) {
+                assert_ne!(name, windows);
+                assert_ne!(name, windows_hash);
+                assert!(!name.contains("windows-x64"), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_with_only_linux_assets_is_no_update() {
+        let assets = linux_assets("0.3.0");
+        let refs: Vec<&str> = assets.iter().map(String::as_str).collect();
+        let json = list(&[entry("v0.3.0", false, true, &refs)]);
+        assert!(parse_releases(&json).unwrap().is_empty());
+    }
+
+    #[test]
+    fn linux_assets_next_to_the_windows_package_change_nothing() {
+        let windows = package_name("0.3.0");
+        let mut names = vec![
+            "nexpanel-0.3.0-windows-x64-setup.exe".to_owned(),
+            windows.clone(),
+            format!("{windows}.sha256"),
+        ];
+        names.extend(linux_assets("0.3.0"));
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let releases = parse_releases(&list(&[entry("v0.3.0", false, true, &refs)])).unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].zip.name, windows);
+        assert_eq!(releases[0].sha256.name, format!("{windows}.sha256"));
+        assert_eq!(
+            releases[0].zip.url,
+            format!("https://github.com/jona1502/nexpanel/releases/download/v0.3.0/{windows}")
+        );
+    }
+
     #[test]
     fn skips_drafts_bad_tags_and_missing_assets() {
         let zip = package_name("0.5.0");
