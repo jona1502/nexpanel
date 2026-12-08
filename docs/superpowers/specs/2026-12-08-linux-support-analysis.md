@@ -371,6 +371,139 @@ Prüfbar: komplett auf Windows (Regressionen sichtbar im bestehenden Windows-Job
 | 4.3 | `feat(linux): x11 global hotkey` | `x11rb`, `XGrabKey`, Lock-Masken, Konflikt = `BadAccess` | M |
 | 4.4 | `feat(linux): search window placement` | Cursor-Monitor, Arbeitsbereich unter X11, Fallback ohne Cursor | S-M |
 
+#### Ergebnis Phase 4 (2026-12-09)
+
+- Je Schritt ein Commit: 4.1 `feat(linux): .desktop app source`, 4.2 `feat(linux): launch apps and copy to
+  the clipboard`, 4.3 `feat(linux): x11 global hotkey`, 4.4 `feat(linux): search window placement`; davor
+  die Phase-3-Reste `feat(linux): default search hotkey Super+Space` und `feat(linux): platform specific
+  command and hotkey wording`, danach `test(linux): hotkey switch with an unavailable X11 backend`.
+  Windows: `cargo fmt --check`, `clippy --all-targets -D warnings`, `cargo test -p nexpanel` grün (428 + 15
+  Tests, vorher 370 + 15). Linux-Cross-`check` und `clippy --all-targets -D warnings` (pkg-config-Stub) sauber.
+  Die Linux-Tests laufen nur im CI-Job `desktop-linux` und sind lokal nicht ausgeführt. Der CI-Lauf zu
+  `docs: record phase 3 results` (b72e6fb) war vollständig grün.
+- **Linux-Dateien:** `nexsearch/desktop_entry.rs` (Parser, Locale, Exec-Zerlegung, Platzhalter; rein, `std`
+  only) und `nexsearch/desktop_source.rs` (`DesktopEntrySource`, `plan_from_file`, `command`), `hotkey/linux.rs`
+  (X11) mit dem reinen `hotkey/linux_keys.rs`, `search_window/linux.rs` (Starten, Zwischenablage, Platzierung)
+  mit dem reinen `search_window/placement.rs`. Die reinen Dateien sind `cfg(any(target_os = "linux", test))`
+  und laufen daher mit allen Tests auch unter Windows (Fixtures und `tempfile`, nie echte Nutzerdateien,
+  keine Prozesse, kein X-Server).
+- **4.1 `.desktop`-Index:** Ordner `$XDG_DATA_HOME/applications` (Fallback `~/.local/share`), dann
+  `$XDG_DATA_DIRS` (Fallback `/usr/local/share:/usr/share`; relative Einträge ignoriert), neue Helfer
+  `config::xdg_data_home`/`xdg_data_dirs`. Dateien-ID wie in der Spec (`kde/a.desktop` = `kde-a.desktop`): ein
+  früherer Ordner verdeckt denselben Namen in einem späteren, auch wenn der frühere `Hidden`/`NoDisplay` ist.
+  Gelesen werden `Type=Application`, `Name`, `Name[xx]` (Reihenfolge `de_DE@mod`, `de_DE`, `de@mod`, `de`;
+  `LANGUAGE`, dann `LC_ALL`/`LC_MESSAGES`/`LANG`), `Exec`, `TryExec` (Pfad oder `PATH`), `Icon`, `Path`,
+  `Terminal`, `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn` (gegen `XDG_CURRENT_DESKTOP`, auch `a:b`).
+  Nicht gelistet: `Terminal=true` (kein Terminal zum Starten), Einträge ohne `Exec` (nur D-Bus-aktivierbar),
+  Dateien über 256 KiB, Ordnertiefe über 6, Symlinks auf Ordner (Dateilinks, wie Flatpak/Nix sie anlegen,
+  werden gefolgt). `AppEntry.path` ist die `.desktop`-Datei; `LauncherProvider::system_apps()` wählt je System.
+  Der Index wird wie unter Windows einmal beim Start gebaut (kein Neuladen zur Laufzeit).
+- **4.2 Starten:** `plan_from_file` liest die Datei erneut, `launch_plan` zerlegt `Exec` selbst (Feldwerte
+  `\s \n \t \r \\` zuerst, dann Doppelanführungszeichen mit `\" \` \$ \\`, zusätzlich `'...'` und Backslash
+  außerhalb von Anführungszeichen, weil viele echte Dateien sie nutzen) und ersetzt Platzhalter **danach**:
+  `%f %F %u %U %d %D %n %N %v %m` entfallen (ein Argument nur aus so einem Code verschwindet), `%i` wird
+  `--icon <Icon>` oder entfällt, `%c` der Name, `%k` der Dateipfad, `%%` ein Prozentzeichen; unbekannte Codes
+  und offene Anführungszeichen sind Fehler. Keine Shell, keine `$`/Glob-/Befehlsersetzung: Name und Pfad mit
+  `"`, `$()`, `;` bleiben ein einzelnes Argument (Tests mit feindlichen Namen, auch der Round-Trip der
+  eigenen Autostart-Datei). Gestartet wird per `std::process::Command` mit `process_group(0)`, geschlossenen
+  Standardströmen und `Path=` als Arbeitsordner (nur wenn er existiert); ein Thread pro App sammelt den
+  Exit-Status ein (kein Zombie, Status wird nur geloggt). Zwischenablage: `arboard` (bereits im Projekt-
+  Baum, Slint nutzt es für Textfelder), eine Verbindung pro Sitzung im UI-Thread, weil X11 den Inhalt aus
+  diesem Prozess ausliefert; nach Ende des Prozesses bleibt er nur mit Clipboard-Manager erhalten.
+- **4.3 X11-Hotkey:** `XGrabKey` auf dem Root-Fenster über `x11rb` (reines Rust, kein libxcb), je einmal pro
+  Caps-Lock-/Num-Lock-Zustand (4 Varianten, Num-Lock-/Alt-/Super-Bit aus `GetModifierMapping` statt fester
+  Annahme, Fallback `Mod2`/`Mod1`/`Mod4`); Keycode aus `GetKeyboardMapping` bei jeder Registrierung (Gruppe 1
+  zuerst, dann andere Gruppen). Alle Varianten oder keine: schlägt eine fehl, werden die erfolgreichen wieder
+  freigegeben. `BadAccess` = `HotkeyError::Conflict`, andere X11-Fehler `Other(<Fehlercode>)`, fehlender
+  Schlüssel auf der Tastatur `Other(1)`. Ohne X-Server (Wayland ohne XWayland, kein `DISPLAY`) liefert
+  `SystemHotkey::new` das neue `HotkeyError::Unavailable`/`HotkeyStatus::Unavailable` mit Hinweis "kein
+  X11-Server erreichbar (unter Wayland wird XWayland benötigt)", nie eine Panik und nie ein Balloon.
+  Threading: eine Verbindung (x11rb erlaubt Anfragen und `wait_for_event` aus mehreren Threads), der UI-Thread
+  greift/gibt frei und wertet die Antworten aus, ein Ereignis-Thread wartet nur auf `KeyPress` und reicht
+  per `slint::invoke_from_event_loop` an den UI-Thread weiter, wo der (nicht `Send`) Handler per
+  `thread_local` liegt. Beenden: `Drop` gibt frei, sendet eine `ClientMessage` an ein unsichtbares
+  Hilfsfenster (leere Event-Maske geht an den eigenen Client), wartet bis 2 s auf den Thread und joint ihn;
+  hängt er, wird er freigegeben (Verbindung schließt mit dem Prozess, der Server räumt Grabs auf). Auto-Repeat:
+  XKB "detectable auto-repeat" (optional) plus Zeitfilter von 150 ms in `RepeatFilter`. Der NexSearch-Schalter
+  (`hotkey_sync.rs`, `search_enabled`) läuft unverändert über `HotkeyManager<SystemHotkey>`: aus = `unregister`
+  (Grabs weg, Fenster schließt), an = `register`; zusätzliche Tests mit "Backend nicht verfügbar".
+- **4.4 Platzierung:** Cursor per `XQueryPointer`, Arbeitsbereich aus `_NET_WORKAREA` des Desktops
+  `_NET_CURRENT_DESKTOP`, auf den Monitor zugeschnitten (`_NET_WORKAREA` hat keinen Wert pro Monitor: ein
+  Panel nur an einem Monitor kann den Rand des anderen mit abschneiden); Monitore, Position und Skalierung
+  aus winit. Cursor außerhalb aller Monitore: der nächste; ohne Cursor (kein X) der Primärmonitor, dann der
+  erste. Die X-Verbindung bleibt pro Sitzung bestehen und wird bei einem Fehler verworfen. `window_bounds`
+  (Windows-Rechenkern) wird unverändert genutzt.
+- **Offene Punkte aus Phase 3, erledigt:**
+  1. *Standard-Hotkey:* Linux-Standard ist **Super+Leertaste**, zweite Wahl Strg+Leertaste. `SearchHotkey`
+     hat `SuperSpace`/`CtrlSpace` (`super_space`, `ctrl_space`); `SearchHotkey::ALL` ist je System
+     (`WINDOWS` = 3 Einträge, Reihenfolge und Standard `AltSpace` unverändert; `LINUX` = 5, erster Eintrag ist
+     der Standard). Alte Dateien bleiben lesbar: alle drei alten Werte gelten auf beiden Systemen, ein Wert,
+     den das System nicht anbietet (`super_space` unter Windows), wird zum Standard. Begründung gegen
+     Strg+Leertaste als Standard: ein globaler Grab nimmt es allen Programmen weg (Autovervollständigung in
+     IDEs, Eingabemethoden), Super+Leertaste nimmt keiner Anwendung etwas weg. Risiko: GNOME belegt
+     Super+Leertaste für den Eingabequellen-Wechsel; dann meldet die App den Konflikt (Hinweis, Balloon beim
+     Start) und die Auswahl bietet Strg+Leertaste. Falls das auf Ubuntu die Regel ist, sollte der Standard
+     dort Strg+Leertaste werden (Handtest 4).
+  2. *Wortlaut:* `UiStrings` hat `autostart_command`, `autostart_aliases` und `hotkey_owner`; Windows
+     unverändert ("Toggle start with Windows", "start with windows", "windows-start", "PowerToys Run"), Linux
+     "Toggle start at login", "start at login", "login-start", "Tastenkürzel des Desktops". Der Fehlercode 1409
+     steht nur noch unter Windows in Log und Meldung. Das Tray-Menü bleibt Phase 5.
+  3. *winit-Backend:* **kein `WINIT_UNIX_BACKEND`, auch kein Eintrag im Autostart-`Exec`.** Belege: das
+     Lockfile hat `winit 0.30.13` (über Slint 1.18.1); `winit-0.30.13/src/changelog/v0.29.md:134`: "`WINIT_UNIX_BACKEND`
+     was removed in favor of standard `WAYLAND_DISPLAY` and `DISPLAY` variables", und
+     `src/platform_impl/linux/mod.rs` (`EventLoop::new`) liest nur `WAYLAND_DISPLAY`/`WAYLAND_SOCKET` (zuerst,
+     "Wayland first because of X11 could be present under Wayland as well") und `DISPLAY`; die Variable aus
+     Entscheidung 1 wirkt also nicht. Der Ersatz per Umgebung (`env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET
+     <exe>`) wäre ein Wrapper im `Exec` und würde nur den Autostart treffen, nicht Menü-Eintrag oder Terminal.
+     Sauberer und gewählt: **im Prozess vor dem Start der Event-Loop** `EventLoopBuilderExtX11::with_x11()`
+     über `BackendSelector::with_winit_event_loop_builder` (`slint::winit_030`, Feature `unstable-winit-030` ist
+     schon an; `main.rs::x11_event_loop_builder`). Das gilt für jeden Startweg, ändert die Umgebung der
+     gestarteten Apps nicht (Wayland-Apps behalten `WAYLAND_DISPLAY`) und braucht keine Quoting-Regeln im
+     `Exec`. Es wird nur erzwungen, wenn `DISPLAY` gesetzt ist (`platform::force_x11`, getestet); ohne X-Server
+     bleibt winits Standard und der Hotkey meldet "nicht verfügbar". Der Autostart-`Exec` bleibt `"<exe>"
+     --background`. Slint erzwingt selbst X11 nur unter WSL.
+- **Neue Abhängigkeiten (nur `[target.'cfg(target_os = "linux")'.dependencies]`, kein neues Paket im
+  Lockfile, nur zwei Einträge bei `nexpanel`):** `x11rb 0.13` (`default-features = false`, Feature `xkb`; reines
+  Rust, schon über winit im Baum, Grab, Pointer, Arbeitsbereich ohne System-Lib), `arboard 3`
+  (`default-features = false`, `wayland-data-control`; schon über Slint im Baum, Zwischenablage mit
+  X11- und Wayland-Zugang ohne eigene Implementierung; ohne das Standardfeature `image-data`).
+- Abweichungen vom Plan: Backends heißen `linux.rs` (nicht `x11.rs`), weil Wayland/Portal (Phase 8) dieselbe
+  Datei teilen soll; `Exec`-Env-Variable entfällt (siehe 3); neues `HotkeyError::Unavailable`; `UiStrings`
+  um drei Felder erweitert; `Area` bekam `PartialEq`/`Eq`.
+- Offen für Phase 5 und später: (1) `XInfo` (Cursor, `_NET_WORKAREA`) liegt privat in `search_window/linux.rs`;
+  5.3 (Popup-Position) soll es nach `platform/` heben und `placement` mitnutzen. (2) Der Hotkey reagiert nicht
+  auf Layout-Wechsel (`MappingNotify`) und greift keine Scroll-Lock-/Mod5-Zustände; nach einem Layoutwechsel
+  hilft Aus/An im Schalter. (3) Native Wayland-Sitzung ohne XWayland: kein Hotkey (Phase 8, Portal). (4) Kein
+  Icon im Suchfenster (Index kennt `Icon`, Anzeige nutzt weiter das Glyph). (5) `Terminal=true`-Apps fehlen im
+  Index. (6) `wait_for_process_exit`, `SystemNotifier`, Tray und Popup bleiben Attrappen bis Phase 5.
+- Handtests unter Linux (**nicht ausgeführt**, nur Windows-Host verfügbar):
+  1. Index: Suche nach einer installierten App (z. B. "firefox", ein Teil eines deutschen Namens bei
+     `LANG=de_DE.UTF-8`) zeigt sie; `NoDisplay`-Einträge und Terminal-Apps (`htop`) fehlen; eine
+     Datei in `~/.local/share/applications` mit `Hidden=true` und gleichem Namen wie ein System-Eintrag
+     blendet diesen aus.
+  2. Starten (Enter): die App öffnet sich, überlebt das Beenden von NexPanel; ein Eintrag mit Leerzeichen und
+     Anführungszeichen im `Exec`-Pfad, mit `%U`/`%F` und mit `Path=` startet; ein Eintrag mit kaputtem `Exec`
+     (`Exec=foo "bar`) zeigt keinen Absturz, nur einen Log-Eintrag; `ps -o stat` zeigt keine Zombies.
+  3. Zwischenablage: Rechenergebnis (`2+2`) mit Enter kopieren, in einem anderen Programm einfügen; auch mit
+     Wayland-Sitzung/XWayland und nach dem Schließen des Suchfensters.
+  4. Hotkey (X11-Sitzung): Standard Super+Leertaste öffnet/schließt die Suche, mit Num Lock an/aus und Caps Lock
+     an; Taste gedrückt halten flackert nicht. Auf Ubuntu/GNOME prüfen, ob Super+Leertaste (Eingabequellen)
+     belegt ist: dann Hinweis "bereits belegt" und Wechsel auf Strg+Leertaste im Dropdown, Standard
+     gegebenenfalls ändern. Strg+Alt+Leertaste und Alt+Leertaste wählen: Konflikt-Hinweis wo der Desktop sie
+     belegt. Konflikt mit einem anderen Programm testen, das dieselbe
+     Kombination greift (z. B. `xbindkeys`): die App meldet "bereits belegt".
+  5. Schalter: NexSearch aus: Taste ist frei (anderes Programm kann sie belegen, Suchfenster schließt), an:
+     wieder belegt; wiederholt umschalten ohne Hänger; "Beenden" endet zügig, im Log kein "Hotkey-Thread
+     beendet sich nicht".
+  6. Wayland-Sitzung mit XWayland (GNOME/KDE): das Fenster läuft unter XWayland (`xlsclients` nennt es), der
+     Hotkey greift nur, solange ein X11-Fenster Fokus hat (erwartet). `env -u DISPLAY nexpanel`: Einstellungen
+     zeigen "nicht verfügbar: kein X11-Server erreichbar (unter Wayland wird XWayland benötigt)", kein
+     Absturz, kein Balloon.
+  7. Platzierung: zwei Monitore mit verschiedener Skalierung, Mauszeiger auf dem zweiten: Suchfenster mittig
+     darauf, Position Mitte/Oben, GNOME-Leiste/KDE-Panel werden nicht überdeckt.
+  8. Alte Einstellungen: `"search_hotkey": "alt_space"` bleibt Alt+Leertaste und wird bei Konflikt gemeldet;
+     eine Datei ohne den Schlüssel startet mit Super+Leertaste.
+
 ### 3.5 Phase 5: Tray und Popup
 
 | # | Commit | Inhalt | Aufw. |
@@ -416,7 +549,7 @@ Der Nutzer hat am 2026-12-08 alle Empfehlungen aus Abschnitt 4 übernommen. Verb
 
 | # | Entscheidung |
 |---|---|
-| 1 | v1 zuerst X11 und XWayland (unter Wayland-Sitzungen XWayland erzwingen). Natives Wayland später (Phase 8). |
+| 1 | v1 zuerst X11 und XWayland (unter Wayland-Sitzungen XWayland erzwingen; umgesetzt im Prozess statt per `WINIT_UNIX_BACKEND`, das winit 0.30 nicht kennt, siehe Ergebnis Phase 4). Natives Wayland später (Phase 8). |
 | 2 | Ziel: Ubuntu 24.04 LTS (GNOME mit AppIndicator-Extension) und KDE Plasma 6. |
 | 3 | Packaging v1: `.tar.gz` (mit `install.sh`) und `.deb`. Kein Flatpak, kein AppImage zuerst. |
 | 4 | In v1 weggelassen: Auto-Updater, GPU/VRAM-Anzeige, DDC/CI externer Monitore (nur Backlight), Wayland-Hotkey, Display-Hotplug. |
