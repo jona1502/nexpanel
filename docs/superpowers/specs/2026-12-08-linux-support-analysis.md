@@ -1,0 +1,266 @@
+# Linux-Unterstützung: Analyse und Umsetzungsplan (Phase 0)
+
+Stand: 2026-12-08, Branch `feat/linux-support` (von `main` @ `97b0cd0`, v0.2.2). Reine Analyse,
+es wurde nichts portiert und nichts gebaut. Alle Pfade relativ zum Repo-Root; Zeilenangaben
+beziehen sich auf diesen Stand. Aufwand: S = Stunden bis 1 Tag, M = 2 bis 4 Tage, L = 1 Woche
+oder mehr. Aussagen mit "(ungeprüft)" stammen aus Kenntnis der Linux-Seite, nicht aus dem Repo.
+
+## 0. Kurzfassung
+
+1. **Eine Stub-Schicht für Nicht-Windows existiert bereits.** Alle `windows::`-/`winreg`-/`wmi`-Zugriffe
+   liegen hinter `#[cfg(windows)]` (Grep über `apps/desktop/src`), die Windows-Crates sind
+   `[target.'cfg(windows)'.dependencies]` (`apps/desktop/Cargo.toml:20-25`), und fast jedes Modul hat
+   ein `#[cfg(not(windows))]`-Gegenstück (z. B. `tray.rs:781-810`, `hotkey.rs:425-441`,
+   `services/audio.rs:1263-1288`). Das Crate kompiliert für Linux sehr wahrscheinlich schon
+   oder nach kleinen Korrekturen. Das ist **auf diesem Rechner nicht prüfbar** (siehe 3.1).
+2. **Wayland ist der Hauptblocker, nicht der Code.** Popup-Positionierung am Tray
+   (`platform.rs:139-212`), Always-on-top (`ui/main.slint:74`) und globaler Hotkey
+   (`hotkey.rs`) funktionieren unter Wayland nicht wie unter Windows. X11 (bzw. XWayland
+   erzwingen) ist für v1 der realistische Weg.
+3. **Drei große Brocken:** Tray (`tray.rs`, ca. 580 Zeilen Win32), Audio (`services/audio.rs:521-1262`,
+   ca. 740 Zeilen Core Audio) und Display (`services/display.rs:287-917`, ca. 630 Zeilen dxva2/WMI).
+   Die plattformneutrale Logik darum (Gruppierung, Debounce, Zustandsmaschinen) ist sauber getrennt
+   und wiederverwendbar.
+4. **Lücken, die kein Stub abdeckt:** Single-Instance (`platform::Instance` hat kein
+   Nicht-Windows-Gegenstück, `main.rs:68-78` ist `cfg(windows)`), Suspend-feste Uhr
+   (`clock.rs:23-28` nutzt `Instant`, zählt unter Linux die Standby-Zeit nicht), Pfade
+   (`config.rs:233-238` nur `LOCALAPPDATA`), App-Suche (nur `.lnk`/AppsFolder).
+5. **Updater, Installer, CI, Release sind komplett Windows-gebunden** (WinHTTP, `.zip` mit
+   `MZ`-Prüfung, Inno Setup, PowerShell, `windows-latest`). Empfehlung: Updater unter Linux in v1
+   aus, Auslieferung als `.tar.gz` + Installscript und/oder `.deb`.
+
+## 1. Inventar
+
+### 1.1 Build, Abhängigkeiten, Workspace
+
+| Bereich | Stelle | Was | Linux | Aufwand | Risiko |
+|---|---|---|---|---|---|
+| Windows-Crates | `apps/desktop/Cargo.toml:20-25` | `wmi`, `winreg`, `windows`, `windows-core` nur unter `cfg(windows)` | bereits korrekt gegated | - | niedrig |
+| Slint-Backend | `Cargo.toml:10` | `backend-winit` + `renderer-software` | `backend-winit` aktiviert X11 und Wayland (`i-slint-backend-selector` Features `backend-winit-x11`/`-wayland`); Software-Renderer läuft über softbuffer. Lockfile enthält `wayland-*`, `x11rb`, `zbus`, `arboard` schon | S | niedrig |
+| `build.rs` | `apps/desktop/build.rs:5-9` | `embed_resource` (Manifest) nur bei `CARGO_CFG_TARGET_OS=windows` | schon korrekt; `embed-resource` steht als unbedingte Build-Dependency (`apps/desktop/Cargo.toml:27-29`), baut auf Linux als No-op, kann auf `cfg(windows)` verengt werden | S | niedrig |
+| `windows_subsystem` | `main.rs:1` | `cfg_attr(not(debug_assertions), windows_subsystem = "windows")` | unter Linux wirkungslos | - | - |
+| Workspace | `Cargo.toml:2` | Mitglied `spikes/ddc` hat nur `windows`-Dependency (`spikes/ddc/Cargo.toml:9`) | `cargo check --workspace` unter Linux ist riskant (ungeprüft). Linux-Jobs mit `-p nexpanel` fahren oder Spike per `exclude`/`default-members` ausnehmen | S | niedrig |
+| Toolchain | `rust-toolchain.toml:4` | `targets = ["x86_64-pc-windows-msvc"]` | Linux-Target für Dev ergänzen (siehe 3.1); lokal installiert ist nur `x86_64-pc-windows-msvc` | S | niedrig |
+
+### 1.2 Anwendungsmodule
+
+| Bereich | Stelle | Was es tut, Windows-API | Linux-Gegenstück | Aufw. | Risiko |
+|---|---|---|---|---|---|
+| **Tray** | `tray.rs:197-780` (`mod win`), Stub `:781-810`; Genutzt `main.rs:666-735`, Events `tray.rs:9-26` | Eigener Win32-Host (ADR-001): `Shell_NotifyIconW` v4, GUID-Bindung, `TaskbarCreated`-Retry, Kontextmenü (`TrackPopupMenuEx`), Balloon-Notification, `WM_POWERBROADCAST` (Resume), `WM_DISPLAYCHANGE`/`WM_DEVICECHANGE` (Topologie), `Shell_NotifyIconGetRect` (Icon-Rechteck), `GetForegroundWindow`, `GetAsyncKeyState` (Klick-Race) | StatusNotifierItem per `ksni` (zbus, Menü per dbusmenu) oder eigenes zbus. Benachrichtigung: `org.freedesktop.Notifications`. Resume: logind-Signal `PrepareForSleep(false)`. Topologie: RandR (X11) oder Polling/udev-drm. Icon-Rechteck gibt SNI nicht her (`icon_rect() -> None` wie im Stub), `Activate(x,y)` liefert unter X11 Klick-Koordinaten. `TrayHost::new` nimmt `Box<dyn Fn(TrayEvent)>` ohne `Send` (`tray.rs:781-790`); ksni ruft aus eigenem Thread, also Event-Brücke per Channel + `slint::invoke_from_event_loop`. GNOME zeigt SNI nur mit AppIndicator-Extension | L | hoch |
+| **Popup-Positionierung** | `platform.rs:139-210` (`position`), Rechenkern `:8-95` (pur, getestet) | `GetCursorPos`, `MonitorFromPoint`, `GetMonitorInfoW` (Arbeitsbereich), dann `winit::set_outer_position` | Rechenkern `popup_bounds_at`/`icon_popup_position` bleibt. Eingabe unter X11: Monitorliste aus winit (`available_monitors`), Arbeitsbereich per `_NET_WORKAREA` (x11rb), Cursor per `XQueryPointer`. **Wayland:** `set_outer_position` ist wirkungslos, Client darf nicht positionieren; Ausweich: XWayland erzwingen oder layer-shell (nicht GNOME) | M | hoch |
+| **Alt-Tab/Taskbar** | `platform.rs:100-137`, `main.rs:486-495` (`with_skip_taskbar`), `search_controller.rs:213` | `WS_EX_TOOLWINDOW` setzen, `WS_EX_APPWINDOW` löschen | X11: Fenstertyp UTILITY/`_NET_WM_STATE_SKIP_TASKBAR` über winit-X11-Attribute (ungeprüft). Wayland: nichts nötig/möglich. Stub existiert (`platform.rs:136-137`) | S | niedrig |
+| **Fokus-/Blur-Schließen** | `main.rs:555-570`, `:1213-1221`; `tray.rs` `is_foreground`/`tray_pressed`; `popup_state.rs` | Popup schließt bei Fokusverlust; Windows braucht Heuristik gegen Tray-Klick-Race | `WindowEvent::Focused(false)` kommt von winit auch unter Linux; `is_foreground`/`tray_pressed` bleiben Stubs (`true`/`false`). Mutter/KWin vergeben Fokus an neue Fenster nicht immer (Focus-Stealing-Prevention): im Test prüfen | M | mittel |
+| **Globaler Hotkey** | `hotkey.rs:270-423` (`mod win`), Stub `:425-445`; Verdrahtung `main.rs:738-770`; Konfiguration `config.rs:90-100`, `ui/main.slint:120` | Verstecktes Message-Fenster, `RegisterHotKey` (`MOD_*`, `VK_*`), `WM_HOTKEY` über die Slint-Message-Pump. `Hotkey` selbst enthält Win32-Konstanten (`hotkey.rs:8-17`), Fehlercode 1409 als Konflikt (`:15-16`, `:67-78`) | X11: `XGrabKey` über `x11rb` (schon im Lockfile) mit NumLock-/CapsLock-Maskenvarianten. Wayland: Portal `org.freedesktop.portal.GlobalShortcuts` (`ashpd`/zbus, KDE ab 5.27, GNOME ab 48, ungeprüft); Nutzer bestätigt die Belegung, App kann nur `ALT+space` vorschlagen. XGrabKey sieht unter Wayland keine Tasten, wenn ein natives Wayland-Fenster Fokus hat. `Hotkey` muss vom Win32-Format entkoppelt werden (Modifier-Bitflags + abstrakte Taste). `Alt+Leertaste` belegen GNOME/KDE als Fenstermenü: Standardvorschlag ändern (z. B. `Strg+Leertaste` oder `Super+Leertaste`) | M (X11) + M (Portal) | hoch |
+| **Audio** | `services/audio.rs:521-1262` (`mod native`), Stub `:1263-1288`; pur `:1-520`; Schnittstelle `spawn`/`Backend::{new,mark,refresh,peaks,write}` | Core Audio: `IMMDeviceEnumerator`, `IAudioEndpointVolume`, `IAudioSessionManager2`, `IAudioMeterInformation` (Pegel), Event-Callbacks `IMMNotificationClient`/`IAudioSessionNotification` (COM `#[implement]`), Prozesspfad per `QueryFullProcessImageNameW`, App-Icons per `SHGetFileInfoW`+`GetIconInfo` (`:674-687`) | PulseAudio-Protokoll (läuft auch auf PipeWire via `pipewire-pulse`): Master = Default-Sink, Apps = Sink-Inputs, Ereignisse = `pa_context_subscribe`, Pegel = Monitor-Stream mit `PEAK_DETECT`. Crate `libpulse-binding` (braucht System-Lib `libpulse`, in CI `libpulse-dev`) oder rein Rust `pulseaudio`-Crate (ungeprüft). Icons: `application.icon_name`/Binary → `.desktop`/Icon-Theme. Gruppierungs-/Debounce-Logik (`groups`, `Pending`, `Dirty`, `worker`) bleibt unverändert; Windows-spezifisch in der pur-Schicht sind nur `is_store_host` (`:40-45`) und die Backslash-Normalisierung (`:36-38`). `AudioChange`-Doc nennt Core Audio (`services/mod.rs`), nur Kommentar | L | hoch |
+| **Display-Helligkeit** | `services/display.rs:287-917`, Stub `:918-939`; pur `:1-286` | `EnumDisplayMonitors`, `GetPhysicalMonitorsFromHMONITOR`, `Get/SetMonitorBrightness`, `Get/SetVCPFeature` (VCP 0x10), WMI `WmiMonitorBrightness(Methods)` für Laptop-Panels, `QueryDisplayConfig` für Zuordnung | Laptop: `/sys/class/backlight/*/brightness`; Schreiben ohne root über logind `org.freedesktop.login1.Session.SetBrightness` (zbus). Extern per DDC/CI: `/dev/i2c-*` (`ddc-hi`-Crate oder `ddcutil` als Subprozess); braucht Kernelmodul `i2c-dev` und Gruppenrechte (udev-Regel), ist am Desktop oft nicht eingerichtet. Wiederverwendbar: `native_value`, `percentage`, `queue`, `run`-Schleife, Retry/Probe-Logik | M (Backlight) + L (DDC) | mittel |
+| **System-Monitor** | `services/system.rs:335-589`, Stub `:590-602`; `Sampler`-Trait `:51-56` | `GetSystemTimes` (CPU), `GlobalMemoryStatusEx` (RAM), DXGI-Adapter + PDH-Zähler `GPU Engine`/`Adapter Memory` (GPU, VRAM) | CPU `/proc/stat`, RAM `/proc/meminfo` (MemTotal-MemAvailable): je S. GPU: AMD `/sys/class/drm/card*/device/gpu_busy_percent`, `mem_info_vram_*`; NVIDIA über NVML (`nvml-wrapper`, dlopen); Intel schwer (ungeprüft). `cpu_percent`, `build_snapshot`, `view` bleiben. Hinweis: `CpuTimes.kernel` enthält unter Windows die Leerlaufzeit (`system.rs:116`), Mapping von `/proc/stat` entsprechend anpassen | S (CPU/RAM) + M-L (GPU) | niedrig |
+| **Autostart** | `platform.rs:224-352` (Registry `Run` + `StartupApproved\Run`), Stubs `:345-352`, `:374-381`; Nutzung `settings_worker.rs:41`, `:83-97` (Rollback), `main.rs:457`; Text `ui/main.slint:304`, `nexsearch/commands.rs:46-54` | `winreg` HKCU, Befehl `"<exe>" --background` | `$XDG_CONFIG_HOME/autostart/nexpanel.desktop` (`Exec=<exe> --background`, `X-GNOME-Autostart-enabled`). Lesen = Datei existiert, Exec passt zur aktuellen Exe (analog `autostart_matches`, `platform.rs:19-21`). `AutostartValue` wird Dateiinhalt (`Option<String>`). Die Task-Manager-Logik (`startup_approved_*`) entfällt. Im Flatpak/Snap: Background-Portal | S | niedrig |
+| **Single-Instance** | `platform.rs:408-462` (`Instance`), **ohne** Nicht-Windows-Variante; `main.rs:68-78`, `:1199-1202` | Named Mutex `Local\NexPanel.Panel` + Named Event `Local\NexPanel.Open` (2. Instanz weckt die erste) | `flock` auf `$XDG_RUNTIME_DIR/nexpanel.lock` + Unix-Socket (`.../nexpanel.sock`) für "Öffnen"-Signal, nur `std` + `libc`/`rustix`; Alternative D-Bus-Name per zbus. Ohne diese Stufe laufen unter Linux beliebig viele Instanzen (jede mit eigenem Tray) | S-M | mittel |
+| **Warten auf Prozessende** | `platform.rs:383-406`, Stub gibt `true` | `OpenProcess`+`WaitForSingleObject` (Updater-Neustart, `--wait-pid`, `main.rs:60-70`, `:462-467`) | Nur nötig, wenn der Updater unter Linux läuft; sonst Stub lassen. Sonst `pidfd_open` oder `kill(pid,0)`-Polling | S | niedrig |
+| **Alarm/Beep** | `platform.rs:213-222` | `MessageBeep(MB_ICONINFORMATION)` | Freedesktop-Sound-Theme per `canberra-gtk-play`/`paplay /usr/share/sounds/freedesktop/stereo/...` als Subprozess, sonst Notification-Sound | S | niedrig |
+| **Fehlerdialog** | `platform.rs:354-373`, `main.rs:409-430` | `MessageBoxW` bei Start-/Shutdown-Fehlern | Stubs schreiben nach stderr. Besser: `zenity`/`kdialog` falls vorhanden, sonst Notification + stderr | S | niedrig |
+| **Zeitquelle** | `clock.rs:17-28` | `QueryInterruptTime` (zählt Standby mit; Kommentar `:3-9` begründet das) | Fallback `Instant::now` ist nicht suspend-fest unter Linux (`CLOCK_MONOTONIC` pausiert). Ersatz: `clock_gettime(CLOCK_BOOTTIME)` per `libc`/`rustix`. Sonst laufen Countdown/Stoppuhr nach Standby nach | S | mittel |
+| **Pfade Settings/Logs** | `config.rs:233-238`, `logging.rs:178-184` | `%LOCALAPPDATA%\NexPanel\settings.json`; Logs daneben (`\logs`) | Settings `$XDG_CONFIG_HOME/nexpanel/settings.json` (Fallback `~/.config`), Logs `$XDG_STATE_HOME/nexpanel/logs` (Fallback `~/.local/state`). `logging::log_dir` leitet aus dem Settings-Pfad ab und muss getrennt werden. Fehlertext "LOCALAPPDATA fehlt" anpassen. Crate `dirs` oder 15 Zeilen Eigenbau | S | niedrig |
+| **App-Suche (NexSearch)** | `nexsearch/launcher.rs:44-131` (`StartMenuSource`, `.lnk`, `ProgramData`/`APPDATA`), `nexsearch/appsfolder.rs` (COM `IShellItem`, Stub `:38-43`), `launcher.rs:192-199` (`start_menu`) | Index aus Startmenü-`.lnk` und `shell:AppsFolder` (Store-Apps) | Neue Quelle `DesktopEntrySource`: `*.desktop` in `$XDG_DATA_DIRS/applications` und `~/.local/share/applications`, Felder `Name`/`Name[de]`, `Exec`, `Type=Application`, `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn`. Trait `AppSource` ist bereits der Austauschpunkt (`launcher.rs:21-24`); Scoring/Index bleiben. `AppEntry.path` wird `.desktop`-Datei | M | niedrig |
+| **Starten/Zwischenablage/Cursor-Monitor** | `search_window.rs:222-405` (`mod win`), Stubs `:407-416`; `ActionHost`-Trait `:196-203` | `ShellExecuteW` (auf Thread, COM), Win32-Zwischenablage (`CF_UNICODETEXT`), `GetCursorPos`+`GetDpiForMonitor` für Suchfenster-Platzierung | Starten: `Exec` selbst parsen (Feldcodes `%f %u ...` entfernen) und detached spawnen (`process_group(0)`) oder `gio launch`. Zwischenablage: `arboard` (steckt schon als Dep von i-slint-backend-winit im Baum), Wayland-Feature `wayland-data-control`; X11 braucht lebenden Besitzer-Prozess. Cursor-Monitor: X11 `XQueryPointer`; Wayland nicht erfragbar, Fallback Monitor des letzten Fokus/Primärmonitor. `window_bounds` (pur) bleibt | M | mittel |
+| **Plattformneutral** | `accent.rs`, `nexsearch/{calc,commands,mod}.rs`, `popup_state.rs`, `ui_models.rs`, `meter.rs`, `time_input.rs`, `time_tools.rs`, `settings_worker.rs` (bis auf `platform::*`-Aufrufe), `search_controller.rs` (außer Fensteraufrufe), `HotkeyManager` | Reine Logik, Zustandsmaschinen, Rechner | unverändert | - | niedrig |
+| **UI-Texte/Schrift** | `ui/main.slint:238,304,330`, `ui/dropdown.slint:40,161` (`font-family: "Segoe UI"`), `config.rs:98` (`WinAltSpace`), `ui/main.slint:120` (`Win+Alt+Leertaste`) | Windows-Begriffe, Segoe UI | Segoe UI fehlt auf Linux, Slint fällt auf Systemschrift zurück (Optik prüfen, ggf. Familie `""`/Liste). "Mit Windows starten", "Windows 11", "Win+..." per Rust-Property plattformabhängig setzen (Linux: "Mit Anmeldung starten", "Super"). Config-Enum `WinAltSpace` per Serde-Alias stabil halten | S | niedrig |
+
+### 1.3 Updater
+
+| Stelle | Was | Linux | Aufw. | Risiko |
+|---|---|---|---|---|
+| `update/winhttp.rs` (310 Z.), `update/mod.rs:12-13`, `:19-33` | WinHTTP-Transport hinter `engine::Transport` (`engine.rs:45-52`); Stub liefert Fehler "Updates benötigen Windows" | HTTP-Client (`ureq` + rustls) hinter demselben Trait; Host-Allowlist/Redirect-Policy in `update/net.rs` ist pur und bleibt | M | mittel (neue Dependency, TLS) |
+| `update/release.rs:54-56` | Asset `nexpanel-<v>-windows-x64.zip` | Plattformabhängiger Name (`...-linux-x64.tar.gz`) | S | niedrig |
+| `update/engine.rs:16`, `:164-170` | `nexpanel.exe`, `MZ`-Header-Prüfung | `nexpanel` + ELF-Magic `\x7fELF`; Paketformat (zip vs tar.gz: `update/zip.rs` kann nur zip) | S-M | mittel |
+| `update/install.rs:1-12`, `:74-79`, `:308-314` | `.new`/`.old`-Rename-Tanz für laufende Exe, Marker `.nexpanel-install.json`, Pfadvergleich lowercase + Backslash, `--wait-pid` | Unter Linux darf die laufende Datei einfach per `rename` ersetzt werden; Pfadvergleich muss case-sensitiv und ohne Backslash-Normalisierung laufen | M | mittel |
+| Empfehlung | | Updater unter Linux in v1 **deaktivieren** (Paketmanager/manuell); UI-Abschnitt "Updates" ausblenden (`main.rs:apply_update`, `update_managed`) | S | niedrig |
+
+### 1.4 Installer, Packaging, CI
+
+| Stelle | Was | Linux | Aufw. |
+|---|---|---|---|
+| `scripts/installer.iss` (97 Z.) | Inno-Setup, per-User, `AppMutex=Local\NexPanel.Panel` | entfällt; Ersatz je nach Entscheidung (tar.gz+`install.sh`, `.deb` via `cargo-deb`, AppImage) | M |
+| `scripts/package.ps1`, `install.ps1`, `uninstall.ps1`, `test-package.ps1`, `common.ps1`, `gen-third-party-notices.ps1` | PowerShell-Paketierung, Marker-Datei, Startmenü-Verknüpfung | Linux-Pendant als `scripts/package-linux.sh` (Binary, `.desktop`, Icon, `THIRD-PARTY-NOTICES.md`, `VERSION.txt`, sha256) | M |
+| `apps/desktop/nexpanel.manifest`, `nexpanel.rc` | DPI-Manifest, nur Windows | entfällt (gegated in `build.rs`) | - |
+| `assets/tray-*.png` (16/20/24/32) | Tray-Icons, eingebettet in `tray.rs:250-255` | SNI braucht Icon-Pixmap (ARGB) oder Theme-Icon-Name; 32/48/64 px ergänzen; `.desktop`-Icon (Hicolor-Theme, SVG/PNG) | S |
+| `.github/workflows/ci.yml:11-33` | Nur Job `desktop` auf `windows-latest` (fmt, check, clippy, test, release, Paket) | Zusätzlicher Job `desktop-linux` auf `ubuntu-latest` (siehe Phase 1) | S |
+| `.github/workflows/release.yml:25-` | Nur Windows-Release (zip + setup.exe), Tag-Prüfung gegen `Cargo.toml` | Zweiter Job oder Matrix; gemeinsames `gh release create` | M |
+
+## 2. Architekturvorschlag
+
+### 2.1 Ist-Zustand
+
+Das Projekt trennt Plattform schon konsequent, aber **pro Datei**: `#[cfg(windows)] mod win/native`
+plus `#[cfg(not(windows))]`-Stub. Gute vorhandene Nahtstellen (Traits):
+
+- `hotkey::HotkeyBackend` (`hotkey.rs:86-89`) mit `HotkeyManager<B>` und Mock in den Tests
+- `services::system::Sampler` (`system.rs:51-56`)
+- `nexsearch::launcher::AppSource` (`launcher.rs:21-24`)
+- `search_window::ActionHost` (`search_window.rs:197-204`)
+- `update::engine::Transport` (`engine.rs:45-52`)
+- Services-Worker mit `native::Backend` (Audio/Display) und reinen Snapshot-Typen (`services/mod.rs`)
+
+Nicht abstrahiert, sondern konkrete Windows-Typen: `TrayHost`, `Instance`, `position`,
+`hide_from_alt_tab`, Autostart-Funktionen (`AutostartValue = Option<RegValue>`), Clipboard/Launch
+(freie Funktionen), `Hotkey` (Win32-Konstanten).
+
+### 2.2 Zielstruktur
+
+Beibehalten wird das Muster "pure Logik + dünne Backends", aber die Backends wandern in
+ein einheitliches Modul, damit ein dritter Zweig nicht in 15 Dateien verstreut `cfg` braucht:
+
+```
+apps/desktop/src/
+  platform/
+    mod.rs        // pur: Area, Anchor, popup_bounds*, TRAY_ICON_SIZES, autostart_command, ...
+                  // cfg-Auswahl: #[cfg(windows)] mod windows; #[cfg(target_os="linux")] mod linux;
+                  //              #[cfg(not(any(windows, target_os="linux")))] mod stub;
+                  // pub use <aktiv>::*;
+    windows.rs    // Registry-Autostart, Instance (Mutex), alarm, MessageBox, position, hide_from_alt_tab
+    linux.rs      // XDG-Autostart, Instance (flock+socket), alarm, position (X11), ...
+    stub.rs       // heutige cfg(not(windows))-Stubs
+  tray/{mod.rs (TrayEvent, pure Decoder/Filter), windows.rs, linux.rs}
+  hotkey/{mod.rs (Hotkey, HotkeyManager, HotkeyBackend), windows.rs, x11.rs, portal.rs}
+  services/{audio,display,system}/{mod.rs (pur), windows.rs, linux.rs}
+  nexsearch/sources/{start_menu.rs, appsfolder.rs, desktop_entry.rs}
+  update/transport/{winhttp.rs, ureq.rs}   // nur falls Updater unter Linux läuft
+```
+
+Regeln:
+
+1. `#[cfg(target_os = "linux")]` statt `cfg(unix)`: kein Versprechen für macOS/BSD. Der Zweig
+   `not(any(windows, linux))` behält die heutigen Stubs, damit `cargo check` überall läuft.
+2. **Statische Dispatch** per Re-Export (`pub use imp::TrayHost`), keine `dyn`-Plattformobjekte.
+   Traits nur dort, wo sie Tests/Mocks oder Laufzeitwahl brauchen: `HotkeyBackend`
+   (X11 vs Portal wird zur Laufzeit gewählt), `AppSource`, `Sampler`, `Transport`, `ActionHost`.
+3. Neue Traits für die heute konkreten Typen: `Autostart` (mit assoziiertem `Saved`-Typ statt
+   `AutostartValue`), `SingleInstance`, `Notifier`. `TrayHost` bekommt einen
+   plattformneutralen Event-Kanal (`TrayEvent` ist schon neutral, `tray.rs:9-26`).
+4. `Hotkey` wird abstrakt: Modifier-Bitflags + `Key`-Enum; die Win32-Konstanten (`MOD_*`, `VK_*`)
+   wandern nach `hotkey/windows.rs`, X11-Keysyms/Portal-String nach den Linux-Backends.
+   `HotkeyError::Conflict` bleibt die gemeinsame Sprache.
+5. Tests der puren Teile laufen auf beiden Plattformen in CI; Windows-spezifische Tests behalten
+   `cfg(windows)` (`platform.rs:646`, `system.rs:857`).
+6. Plattform-Texte (Autostart-Beschriftung, Hotkey-Namen, "Windows 11") kommen aus Rust in die
+   Slint-Properties, nicht fest aus `.slint`.
+
+Plattformunabhängig und unverändert nutzbar: Konfig-Modell und Serde, Popup-Zustandsmaschine,
+Rechner/Befehle/Launcher-Scoring, Audio-Gruppierung/Debounce, Display-Worker-Schleife, System-Snapshot-
+Aufbereitung, Release-JSON/Version/SHA-256/Zip-Parser, URL-Policy.
+
+## 3. Phasenplan
+
+Jeder Schritt ist ein eigener Commit (Conventional Commits) und lässt Windows grün
+(`cargo fmt`, `clippy -D warnings`, `cargo test` im Windows-Job).
+
+### 3.1 Phase 1: Crate kompiliert für Linux (Stubs)
+
+**Prüfbarkeit auf diesem Rechner: nein, ohne Zusatzschritt.** `rustup target list --installed`
+zeigt nur `x86_64-pc-windows-msvc`, es gibt also keine `rust-std` für
+`x86_64-unknown-linux-gnu`. `cargo check --target x86_64-unknown-linux-gnu` bräuchte
+`rustup target add` (hier bewusst nicht ausgeführt). Check braucht keinen Linux-Linker, aber ob
+Build-Skripte der Abhängigkeiten System-Header verlangen, zeigt nur ein echter Lauf (ungeprüft;
+Slint lädt X11/Wayland/xkbcommon per dlopen).
+
+Optionen, nach Empfehlung geordnet:
+
+1. **CI-Job `ubuntu-latest`** (verbindlich, auch später für Tests). `on: push` ist schon aktiv
+   (`ci.yml:3-5`), jeder Push des Branches prüft es.
+2. **WSL**: Distribution `Ubuntu` ist installiert (aktuell gestoppt). Dort `rustup` +
+   `cargo check -p nexpanel -j 2` und später `cargo test`, schnelle Rückkopplung ohne Push.
+3. `rustup target add x86_64-unknown-linux-gnu` lokal (nur mit Zustimmung); nur für `check`,
+   nicht für `build`/`test`.
+
+Schritte:
+
+| # | Commit | Inhalt |
+|---|---|---|
+| 1.1 | `ci: add linux check job` | `ci.yml`: Job `desktop-linux` (ubuntu-latest, Rust 1.96.1), `cargo check -p nexpanel --locked`; bei Link-Fehlern `apt-get install` der benötigten `-dev`-Pakete |
+| 1.2 | `fix: compile on linux` | Kompilierfehler beheben, die der erste Lauf zeigt (erwartet: wenige bis keine) |
+| 1.3 | `ci: linux clippy and tests` | `cargo clippy -p nexpanel --all-targets -- -D warnings`, `cargo test -p nexpanel`; Tests mit Windows-Annahmen (Pfade `C:\...`, `ping`) prüfen |
+| 1.4 | `build: scope windows-only parts` | `embed-resource` als `[target.'cfg(windows)'.build-dependencies]`; `spikes/ddc` aus Linux-Pfad nehmen; Linux-Target in `rust-toolchain.toml` |
+| 1.5 | `feat(linux): paths follow XDG` | `config::default_path` + `logging::log_dir` (siehe 1.2); Einheitentests mit gesetztem/leerem `XDG_*` |
+
+Ergebnis Phase 1: App startet unter Linux (X11) mit leerem Tray, ohne Audio/Display/Hotkey, mit
+sinnvollen Fehlertexten. Start der App wird nicht in dieser Phase verlangt.
+
+### 3.2 Phase 2: Plattformschicht herausziehen (rein mechanisch)
+
+| # | Commit | Inhalt |
+|---|---|---|
+| 2.1 | `refactor: platform module dir` | `platform.rs` zu `platform/{mod,windows,stub}.rs`; pur bleibt in `mod.rs`; Verhalten gleich |
+| 2.2 | `refactor: Autostart/SingleInstance/Notifier traits` | Typen statt `AutostartValue`/`Instance` unter `cfg`; `settings_worker.rs` nutzt Trait |
+| 2.3 | `refactor: abstract Hotkey` | Win32-Konstanten nach `hotkey/windows.rs`, `Hotkey` mit Modifier-Flags/`Key`; Mapping-Tests |
+| 2.4 | `refactor: split services native modules` | `services/{audio,display,system}/{mod,windows}.rs`; Tests bleiben im neutralen Teil |
+| 2.5 | `refactor: tray module split` | `tray/{mod,windows}.rs`; Event-Kanal neutral |
+
+Prüfbar: komplett auf Windows (Regressionen sichtbar im bestehenden Windows-Job und in den 336 `#[test]`-Funktionen).
+
+### 3.3 Phase 3: Grundlagen Linux
+
+| # | Commit | Inhalt | Aufw. |
+|---|---|---|---|
+| 3.1 | `feat(linux): XDG autostart` | `.desktop` schreiben/lesen/Rollback, Tests im Temp-Verzeichnis | S |
+| 3.2 | `feat(linux): single instance` | `flock` + Unix-Socket, Test mit zwei Prozessen | S-M |
+| 3.3 | `fix(linux): suspend-safe clock` | `CLOCK_BOOTTIME` | S |
+| 3.4 | `feat(linux): CPU/RAM sampler` | `/proc/stat`, `/proc/meminfo`; GPU zeigt "nicht verfügbar" | S |
+| 3.5 | `feat(linux): alarm, error dialogs` | Sound/Notification-Fallbacks | S |
+| 3.6 | `feat: platform specific UI strings and font` | Autostart-/Hotkey-/Versionstexte, Font-Fallback | S |
+
+### 3.4 Phase 4: NexSearch
+
+| # | Commit | Inhalt | Aufw. |
+|---|---|---|---|
+| 4.1 | `feat(linux): .desktop app source` | Parser (`Name`, `Exec`, Filter), Tests mit Fixture-Dateien | M |
+| 4.2 | `feat(linux): launch and clipboard` | Exec-Feldcodes, `arboard` | S-M |
+| 4.3 | `feat(linux): x11 global hotkey` | `x11rb`, `XGrabKey`, Lock-Masken, Konflikt = `BadAccess` | M |
+| 4.4 | `feat(linux): search window placement` | Cursor-Monitor, Arbeitsbereich unter X11, Fallback ohne Cursor | S-M |
+
+### 3.5 Phase 5: Tray und Popup
+
+| # | Commit | Inhalt | Aufw. |
+|---|---|---|---|
+| 5.1 | `feat(linux): status notifier tray` | `ksni`-Host: Icon, Menü (Öffnen, Einstellungen, Autostart, Beenden), Events per Channel in den UI-Thread | M-L |
+| 5.2 | `feat(linux): notifications` | `org.freedesktop.Notifications`, Klick → `NotificationClicked` | S-M |
+| 5.3 | `feat(linux): popup placement` | Position aus `Activate(x,y)`/Cursor + `_NET_WORKAREA`, Fallback Ecke des Primärmonitors; XWayland-Pfad | M |
+| 5.4 | `feat(linux): resume and display events` | logind `PrepareForSleep`, RandR/Polling → `Resumed`/`DisplayChange` | S-M |
+| 5.5 | `feat(linux): focus-close behavior` | Blur-Logik auf Mutter/KWin testen, ggf. `is_foreground`-Ersatz | M |
+
+### 3.6 Phase 6 bis 9
+
+| Phase | Inhalt | Aufw. |
+|---|---|---|
+| 6 Audio | 6.1 `libpulse`-Wrapper (Master, Lautstärke, Mute), 6.2 Sink-Inputs gruppiert pro App + Icons, 6.3 Abonnements statt Polling, 6.4 Pegelmeter (Peak-Stream) | L |
+| 7 Display | 7.1 Backlight (sysfs lesen, logind schreiben), 7.2 DDC/CI per `ddc-hi`/`ddcutil`, 7.3 Hotplug | M + L |
+| 8 Ergänzungen | 8.1 GPU/VRAM (AMD sysfs, NVML), 8.2 Wayland-Hotkey über Portal, 8.3 Wayland-Positionierung (layer-shell oder Hinweis) | M-L |
+| 9 Release | 9.1 `package-linux.sh` + Tarball/`.deb`, 9.2 Release-Workflow, 9.3 `.desktop` + Icons, 9.4 Docs (`docs/setup.md`), 9.5 optional: Linux-Updater (`ureq`, tar.gz, ELF-Prüfung, Pfadvergleich) | M-L |
+
+Gesamtschätzung grob: Phase 1-3 etwa 1 Woche, Phase 4-5 etwa 2 Wochen, Phase 6-7 etwa 2-3 Wochen,
+Phase 8-9 etwa 1-2 Wochen. Das MVP (Tray, Panel, Audio, Backlight, NexSearch auf X11) liegt nach Phase 7.
+
+## 4. Offene Entscheidungen (mit Empfehlung)
+
+| # | Frage | Empfehlung |
+|---|---|---|
+| 1 | **X11 vs. Wayland, was zuerst?** | X11 und XWayland zuerst: Positionierung, Cursor, `XGrabKey` funktionieren. Unter Wayland-Sitzungen XWayland erzwingen (winit-Backend X11, z. B. `WINIT_UNIX_BACKEND=x11` im `.desktop`-`Exec`). Natives Wayland erst Phase 8 (Hotkey per Portal; Popup-Position bleibt Kompromiss). Achtung: `XGrabKey` unter Wayland greift nur, wenn ein X-Fenster Fokus hat |
+| 2 | **Ziel-Distro/Desktop?** | Ubuntu 24.04 LTS (GNOME, AppIndicator-Extension liegt bei) und KDE Plasma 6 (Fedora/Arch/Kubuntu). Vanilla-GNOME ohne Extension zeigt keinen Tray: dokumentieren, nicht lösen. Build-Basis `ubuntu-22.04` erwägen, damit das Binary ältere glibc-Versionen bedient |
+| 3 | **Packaging-Format?** | v1: `.tar.gz` + `install.sh` (per-User unter `~/.local`) und `.deb` (`cargo-deb`). AppImage später. **Kein Flatpak** zuerst: Sandbox erschwert DDC (`/dev/i2c`), Tray und Autostart |
+| 4 | **Welche Features in v1 weglassen?** | Auto-Updater (Paketmanager/manuell), GPU-/VRAM-Anzeige, DDC/CI externer Monitore (nur Laptop-Backlight in v1, DDC in Phase 7b), Wayland-Hotkey, Display-Hotplug-Events. Behalten: Tray, Panel, Audio (inkl. pro-App), NexSearch mit `.desktop`-Index, Autostart, Timer/Stoppuhr, CPU/RAM |
+| 5 | **Audio-Backend?** | `libpulse-binding` (funktioniert auf PulseAudio und PipeWire). Kosten: System-Lib `libpulse` zur Build- und Laufzeit. Rein-Rust-Client wäre pflegeärmer beim Linken, ist aber weniger erprobt (ungeprüft) |
+| 6 | **Tray-Bibliothek?** | `ksni` (SNI über zbus, kein GTK). Nicht `tray-icon` (zieht GTK/libappindicator). zbus ist mit Slint schon im Baum |
+| 7 | **Hotkey-Standard** | Unter Linux nicht `Alt+Leertaste` (Fenstermenü in GNOME/KDE): `Super+Leertaste` oder `Strg+Leertaste` als Standard. Config-Enum entsprechend erweitern (`WinAltSpace` per Alias erhalten) |
+| 8 | **Code-Struktur** | Weiter ein Crate mit `platform/`-Modulen (Abschnitt 2.2), kein Aufspalten in Workspace-Crates, bis ein Grund auftaucht (Build-Zeit, Lizenz) |
+| 9 | **CI-Strenge** | Linux-Job ab Phase 1 verpflichtend (check, clippy `-D warnings`, test), `fmt` bleibt im Windows-Job |
+| 10 | **Settings-Kompatibilität** | Gleiches `settings.json`-Schema, nur anderer Ablageort (XDG). Kein Import aus Windows nötig |
+| 11 | **Sprache der UI** | Weiter deutsch; Linux-spezifische Begriffe ("Anmeldung" statt "Windows") per Rust-Property. Mehrsprachigkeit separat |
+| 12 | **Updater später?** | Nur wenn Tarball-Distribution bleibt. Bei `.deb`/Repo übernimmt der Paketmanager; dann Updater-UI unter Linux dauerhaft ausblenden |
+
+## 5. Risiken
+
+- **Tray auf GNOME ohne Extension:** App läuft, aber unsichtbar bedienbar nur per Hotkey. Mindestens ein Hinweis, besser ein Fallback (Fenster beim Start zeigen, wenn kein SNI-Watcher auf dem Bus steht).
+- **Wayland-Positionierung:** kein Client-API für Fensterposition; ohne XWayland sitzt das Popup an einer vom Compositor gewählten Stelle.
+- **Fokusverhalten:** Blur-Schließen (`main.rs:555`) kann unter Mutter/KWin anders auslösen als unter Windows; Race mit Tray-Klick braucht neue Tests.
+- **Audio-Pegelmeter:** Pro-App-Pegel unter PulseAudio erfordert pro Stream einen Monitor-Stream, deutlich aufwendiger als `IAudioMeterInformation`; kann in v1 entfallen (`meter.rs` ist pur).
+- **DDC/CI-Berechtigungen:** `/dev/i2c-*` normalerweise nur für root/Gruppe `i2c`; ohne udev-Regel kein Schreiben.
+- **Unverifizierte Annahmen:** "Crate kompiliert schon" und alle Aussagen zu Portal-Versionen, winit-Fensterattributen und Crate-Eigenschaften sind ungeprüft, bis der Linux-CI-Job läuft.
