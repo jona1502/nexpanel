@@ -13,8 +13,6 @@ pub mod services;
 pub mod settings_worker;
 pub mod time_input;
 pub mod time_tools;
-// Pure logic is shared; its only callers are the Windows backends until the Linux ones land.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub mod tray;
 pub mod ui_models;
 pub mod update;
