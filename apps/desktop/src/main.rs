@@ -1373,6 +1373,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // manager, so take it out explicitly.
     drop(hotkey.borrow_mut().take());
     drop(search);
+    // The non-Windows tray stub has no `Drop`; the Windows host removes its icon on drop.
+    #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
     drop(tray);
     log::info!("Event-Loop beendet, Worker werden gestoppt");
     tick.stop();

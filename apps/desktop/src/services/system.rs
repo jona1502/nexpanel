@@ -33,6 +33,7 @@ pub enum SystemCommand {
     Shutdown,
 }
 
+#[cfg_attr(not(windows), allow(clippy::default_constructed_unit_structs))]
 pub fn spawn() -> (
     Sender<SystemCommand>,
     Receiver<SystemSnapshot>,
