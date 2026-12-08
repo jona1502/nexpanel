@@ -224,6 +224,47 @@ sinnvollen Fehlertexten. Start der App wird nicht in dieser Phase verlangt.
 
 Prüfbar: komplett auf Windows (Regressionen sichtbar im bestehenden Windows-Job und in den 336 `#[test]`-Funktionen).
 
+#### Ergebnis Phase 2 (2026-12-08)
+
+- Umgesetzt wie geplant, je Schritt ein Commit: `platform/{mod,windows,stub}.rs`, Traits
+  `Autostart` (mit `type Saved`), `SingleInstance`, `Notifier` (Typen `SystemAutostart`, `Instance`,
+  `SystemNotifier`), abstrakter `Hotkey`, `hotkey/{mod,windows,stub}.rs`,
+  `services/{audio,display,system}/{mod,windows,stub}.rs`, `tray/{mod,windows,stub}.rs`. Windows-Verhalten
+  unverändert; `cargo fmt --check`, `clippy --all-targets -D warnings` und `cargo test -p nexpanel`
+  (343 + 15 Tests, vorher 339 + 15) grün, Linux-`check` und `clippy` (Cross-Check mit pkg-config-Stub)
+  sauber. Der Linux-CI-Job war schon nach Phase 1 grün (apt-Paketliste und `cargo test` stimmten).
+- Es gibt noch keinen `linux`-Zweig: die `cfg(not(windows))`-Stubs bleiben der zweite Zweig. Er wird
+  erst mit den Linux-Backends zu `cfg(target_os = "linux")` plus `stub` für den Rest (Abschnitt 2.2).
+- Die `windows`-Module heißen wirklich `windows`. Wer darin `use super::*;` nutzt, holt das Modul
+  `windows` in den Namensraum und `use windows::...` (die Crate) wird mehrdeutig (E0659). Deshalb
+  importieren `platform`, `hotkey` und `tray` explizit. Die Services behalten den Modulnamen `native`
+  und laden die Datei per `#[cfg(windows)] #[path = "windows.rs"] mod native;`, damit ihre vielen
+  `super::*`-Zugriffe und alle `native::`-Aufrufe unverändert bleiben. Ein Linux-Backend nutzt dasselbe
+  Muster (`#[path = "linux.rs"] mod native;`).
+- `allow(dead_code)`: entfernt auf `platform` und `tray` (Windows-spezifische reine Funktionen wie
+  `tool_window_style`, `autostart_command`/`autostart_matches`, `startup_approved_enabled`, die
+  Win32-Nachrichtendekodierung, `ActivationFilter` und `Retry` wanderten samt Tests in die
+  `windows.rs`; `pub`-Elemente eines `pub mod` warnen ohnehin nicht). Auf `tray` bleiben drei
+  Hilfsfunktionen (`guarded`, `panic_message`, `contains`) mit je einem Einzel-Allow, weil das Linux-Tray
+  sie nutzen soll. **Bleibt** auf `services::audio` und `services::display`: ihre reine Logik (Gruppen,
+  Dirty-Flags, Probe/Retry, `native_value` usw., 19 Warnungen ohne Allow) hat auf Linux erst mit den
+  Backends aus Phase 6/7 einen Aufrufer; die Aufteilung ändert daran nichts. In `audio` stehen
+  zusätzlich die drei alten Einzel-Allows.
+- Abweichungen: (1) `Hotkey` besteht aus `Modifiers` (Bitflags) und `Key::{Space, Char, Function}`;
+  der Label-Fall "unbekannter Code" (`Win+0x70`) entfällt, F-Tasten heißen jetzt `F1`.. (nicht
+  erreichbar, die Konfiguration kennt nur drei Leertasten-Kombinationen). (2) `HotkeyError::from_code`
+  und der Fehlercode 1409 liegen jetzt in `hotkey/windows.rs` (inherent impl dort). (3) Die Stub-
+  `Instance` erwirbt immer; `main.rs` braucht dadurch kein `cfg(windows)` mehr um die Instanz. (4)
+  `Notifier` ist bewusst nur ein dünner Trait um `tray::notify`; Linux-Benachrichtigungen (5.2)
+  hängen nicht am Tray. (5) Der "neutrale Event-Kanal" des Trays ist nur `TrayEvent`;
+  `TrayHost::new` nimmt weiter `Box<dyn Fn(TrayEvent)>` ohne `Send`.
+- Offen für Phase 3: `autostart_command`/`autostart_matches` sind Windows-Format (Anführungszeichen,
+  case-insensitiv) und stehen daher in `platform/windows.rs`; ein XDG-Pendant braucht eigene
+  Funktionen. `platform::SystemAutostart::Saved` ist auf Linux `()` und wird zu `Option<String>`
+  (Dateiinhalt). `Instance` im Stub ist eine Attrappe bis 3.2. `Modifiers::SUPER` heißt im Label
+  weiter "Win" (3.6). `pick_icon_size` hat nur noch Testaufrufer; `pick_icon_px`/`TRAY_ICON_SIZES`
+  liegen in `platform/mod.rs` für den Linux-Tray (48/64 px ergänzen).
+
 ### 3.3 Phase 3: Grundlagen Linux
 
 | # | Commit | Inhalt | Aufw. |
