@@ -1,0 +1,10 @@
+// Wording and font that depend on the operating system. The defaults are the Windows values
+// (`platform::UiStrings::WINDOWS`, checked by a test); Rust overwrites them at startup in every
+// window (`apply_platform_strings`), because each window has its own copy of a global.
+export global Platform {
+    // Empty = the system's default font (Segoe UI does not exist outside Windows).
+    in property<string> font-family: "Segoe UI";
+    in property<string> autostart-label: "Mit Windows starten (im Tray)";
+    in property<string> os-name: "Windows 11";
+    in property<string> brightness-hint: "Ohne DDC/CI oder interne Windows-Helligkeit bleibt ein Display sichtbar, aber nicht regelbar.";
+}

@@ -21,7 +21,7 @@ use nexpanel::{
     },
 };
 use slint::{
-    ComponentHandle, Model, ModelRc, VecModel,
+    ComponentHandle, Model, ModelRc, SharedString, VecModel,
     winit_030::{EventResult, WinitWindowAccessor, winit},
 };
 use std::{
@@ -342,6 +342,15 @@ fn accent_dots(custom: Option<&str>) -> Vec<slint::Color> {
         })
         .collect()
 }
+/// Gives a window the wording and font of this operating system (`ui/platform.slint`). Every
+/// window has its own copy of the global, so each one calls this.
+pub(crate) fn apply_platform_strings(platform: Platform<'_>) {
+    let strings = platform::UI;
+    platform.set_font_family(strings.font_family.into());
+    platform.set_autostart_label(strings.autostart.into());
+    platform.set_os_name(strings.os_name.into());
+    platform.set_brightness_hint(strings.brightness_hint.into());
+}
 fn set_accent_dots(app: &MainWindow, custom: Option<&str>) {
     app.set_accent_dots(ModelRc::new(VecModel::from(accent_dots(custom))));
 }
@@ -508,6 +517,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         capture_mode,
     ))?;
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
+    apply_platform_strings(app.global::<Platform>());
+    app.set_hotkey_names(ModelRc::new(VecModel::from(
+        SearchHotkey::ALL
+            .iter()
+            .map(|h| SharedString::from(h.hotkey().label()))
+            .collect::<Vec<_>>(),
+    )));
     let (dtx, drx, display_crashed) = services::display::spawn();
     let (atx, arx, audio_peaks, audio_crashed) = services::audio::spawn();
     let (ytx, yrx, system_crashed) = services::system::spawn();

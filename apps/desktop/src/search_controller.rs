@@ -294,6 +294,7 @@ impl SearchController {
     /// `run_command` performs NexPanel commands (open settings, quit, toggle autostart).
     pub fn new(run_command: Rc<dyn Fn(NexCommand)>) -> Result<Self, slint::PlatformError> {
         let win = SearchWindow::new()?;
+        crate::apply_platform_strings(win.global::<crate::Platform>());
         let (tx, rx) = mpsc::channel();
         let seq = Arc::new(AtomicU64::new(0));
         let mailbox: Mailbox = Arc::default();
@@ -455,7 +456,7 @@ mod tests {
             .collect();
         let hotkeys: Vec<String> = nexpanel::config::SearchHotkey::ALL
             .iter()
-            .map(|h| format!("\"{}\"", h.hotkey().label()))
+            .map(|h| format!("\"{}\"", h.hotkey().label_with("Win")))
             .collect();
         assert!(
             ui.contains(&format!("hotkey-names:[{}];", hotkeys.join(","))),

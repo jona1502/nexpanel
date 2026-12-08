@@ -590,7 +590,10 @@ mod search_tests {
             .collect();
         assert_eq!(labels[0], "Alt+Leertaste");
         assert_eq!(labels[1], "Strg+Alt+Leertaste");
-        assert_eq!(labels[2], "Win+Alt+Leertaste");
+        assert_eq!(
+            labels[2],
+            format!("{}+Alt+Leertaste", crate::platform::UI.super_key)
+        );
         let mut sorted = labels.clone();
         sorted.sort();
         sorted.dedup();

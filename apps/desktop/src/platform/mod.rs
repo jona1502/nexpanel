@@ -101,6 +101,54 @@ pub fn pick_icon_px(wanted: u32) -> u32 {
         .unwrap_or(32)
 }
 
+/// Wording and font of the UI that depend on the operating system. The Windows values are the
+/// defaults in `ui/platform.slint`; every window gets the active set at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UiStrings {
+    /// Label of the autostart switch.
+    pub autostart: &'static str,
+    /// Operating system in the version line of the settings tab.
+    pub os_name: &'static str,
+    /// Hint below the display list.
+    pub brightness_hint: &'static str,
+    /// Name of the Windows/Super key in hotkey labels.
+    pub super_key: &'static str,
+    /// UI font; empty selects the system's default font.
+    pub font_family: &'static str,
+}
+impl UiStrings {
+    pub const WINDOWS: Self = Self {
+        autostart: "Mit Windows starten (im Tray)",
+        os_name: "Windows 11",
+        brightness_hint: "Ohne DDC/CI oder interne Windows-Helligkeit bleibt ein Display sichtbar, aber nicht regelbar.",
+        super_key: "Win",
+        font_family: "Segoe UI",
+    };
+    /// Segoe UI is not installed on Linux; the system font avoids a fallback lookup per run.
+    pub const LINUX: Self = Self {
+        autostart: "Bei der Anmeldung starten (im Tray)",
+        os_name: "Linux",
+        brightness_hint: "Ohne DDC/CI oder internes Backlight bleibt ein Display sichtbar, aber nicht regelbar.",
+        super_key: "Super",
+        font_family: "",
+    };
+    /// Neutral wording for systems without a backend.
+    pub const GENERIC: Self = Self {
+        autostart: "Bei der Anmeldung starten (im Tray)",
+        os_name: "unbekanntes System",
+        brightness_hint: "Ohne Helligkeitssteuerung bleibt ein Display sichtbar, aber nicht regelbar.",
+        super_key: "Super",
+        font_family: "",
+    };
+}
+/// The strings of the system the app was built for.
+#[cfg(windows)]
+pub const UI: UiStrings = UiStrings::WINDOWS;
+#[cfg(target_os = "linux")]
+pub const UI: UiStrings = UiStrings::LINUX;
+#[cfg(not(any(windows, target_os = "linux")))]
+pub const UI: UiStrings = UiStrings::GENERIC;
+
 /// Autostart entry of the current user. `Saved` is whatever the backend needs to put the entry
 /// back exactly as it was (the raw Run value on Windows), so a failed settings save can be
 /// rolled back.
@@ -152,6 +200,32 @@ mod xdg_autostart;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_strings_differ_per_system_and_name_no_foreign_system() {
+        assert_ne!(UiStrings::WINDOWS, UiStrings::LINUX);
+        for strings in [UiStrings::LINUX, UiStrings::GENERIC] {
+            for text in [strings.autostart, strings.os_name, strings.brightness_hint] {
+                assert!(!text.is_empty());
+                assert!(!text.contains("Windows"), "{text}");
+            }
+            assert_eq!(strings.super_key, "Super");
+            assert_eq!(strings.font_family, "", "system font instead of Segoe UI");
+        }
+        assert_eq!(UI.super_key, if cfg!(windows) { "Win" } else { "Super" });
+    }
+
+    #[test]
+    fn slint_defaults_are_the_windows_strings() {
+        let ui: String = include_str!("../../ui/platform.slint")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let w = UiStrings::WINDOWS;
+        for value in [w.font_family, w.autostart, w.os_name, w.brightness_hint] {
+            assert!(ui.contains(&format!("\"{value}\";")), "{value}");
+        }
+    }
     #[test]
     fn high_dpi_popup_fits_work_area_with_margin() {
         let area = Area {

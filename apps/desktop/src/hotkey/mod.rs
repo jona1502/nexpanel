@@ -53,11 +53,17 @@ impl Hotkey {
         key: Key::Space,
     };
 
-    /// Human readable name, e.g. `Alt+Leertaste`.
+    /// Human readable name, e.g. `Alt+Leertaste`; the Super key is named as on this system
+    /// ("Win" on Windows, "Super" on Linux).
     pub fn label(&self) -> String {
+        self.label_with(crate::platform::UI.super_key)
+    }
+
+    /// `label` with an explicit name for the Super key.
+    pub fn label_with(&self, super_key: &str) -> String {
         let mut parts: Vec<String> = Vec::new();
         for (flag, name) in [
-            (Modifiers::SUPER, "Win"),
+            (Modifiers::SUPER, super_key),
             (Modifiers::CTRL, "Strg"),
             (Modifiers::ALT, "Alt"),
             (Modifiers::SHIFT, "Umschalt"),
@@ -433,8 +439,16 @@ mod tests {
                 modifiers: Modifiers::SUPER,
                 key: Key::Function(1)
             }
-            .label(),
+            .label_with("Win"),
             "Win+F1"
+        );
+        assert_eq!(
+            Hotkey {
+                modifiers: Modifiers::SUPER | Modifiers::ALT,
+                key: Key::Space
+            }
+            .label(),
+            format!("{}+Alt+Leertaste", crate::platform::UI.super_key)
         );
         let hk = Hotkey::ALT_SPACE;
         assert_eq!(HotkeyStatus::Inactive.message(&hk), "");

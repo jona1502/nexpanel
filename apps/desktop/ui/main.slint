@@ -1,4 +1,6 @@
 export { SearchWindow, SearchItem } from "search.slint";
+import { Platform } from "platform.slint";
+export { Platform }
 import { AboutCard } from "about.slint";
 import { ThinSlider } from "thin_slider.slint";
 import { Dropdown, DropdownList } from "dropdown.slint";
@@ -72,7 +74,7 @@ component AppIcon inherits Rectangle {
 export component MainWindow inherits Window {
  init => { Palette.color-scheme = ColorScheme.dark; }
  title:"NexPanel"; preferred-width:392px; preferred-height:440px; min-width:392px; min-height:440px; max-width:392px; max-height:440px; no-frame:true; always-on-top:true;
- background:#181a20; default-font-family:"Segoe UI"; default-font-size:13px;
+ background:#181a20; default-font-family:Platform.font-family; default-font-size:13px;
  in-out property<int> tab:0;
  in property<string> app-version;
  in-out property<bool> show-about:false;
@@ -118,7 +120,8 @@ export component MainWindow inherits Window {
  property<[string]> accent-names:[@tr("Blau"),@tr("Violett"),@tr("Grün"),@tr("Orange"),@tr("Rot"),@tr("Rosa"),@tr("Magenta"),@tr("Türkis"),@tr("Cyan"),@tr("Gelb"),@tr("Limette"),@tr("Mint"),@tr("Koralle"),@tr("Silber"),@tr("Indigo"),@tr("Sand"),@tr("Eigene …")];
  // One color per accent-names entry (last = custom color); set by Rust, readability already ensured there.
  in property<[color]> accent-dots;
- property<[string]> hotkey-names:["Alt+Leertaste","Strg+Alt+Leertaste","Win+Alt+Leertaste"];
+ // Names of `config::SearchHotkey::ALL`; Rust sets them (the Windows key is "Super" on Linux).
+ in property<[string]> hotkey-names:["Alt+Leertaste","Strg+Alt+Leertaste","Win+Alt+Leertaste"];
  property<[string]> position-names:["Mitte","Oben"];
  property<string> update-error-text:
   root.update-error-kind==1?@tr("Keine Verbindung zu GitHub."):
@@ -236,7 +239,7 @@ export component MainWindow inherits Window {
  }
  }
  }
- Hint{text:"Ohne DDC/CI oder interne Windows-Helligkeit bleibt ein Display sichtbar, aber nicht regelbar.";font-size:11px;}
+ Hint{text:Platform.brightness-hint;font-size:11px;}
  }
  if root.tab==3: VerticalLayout {spacing:8px;alignment:start;
  if root.expired: Rectangle {height:30px;background:#554125;border-radius:8px;Text{text:"✓  Dein Timer ist abgelaufen";color:#ffdb9a;horizontal-alignment:center;vertical-alignment:center;}}
@@ -302,7 +305,7 @@ export component MainWindow inherits Window {
  CheckBox{text:"Animationen";checked:root.animations;enabled:root.settings-ready;toggled=>{root.animations=self.checked;root.save-settings();}}
  CheckBox{text:"Bei Fokusverlust ausblenden";checked:root.focus-close;enabled:root.settings-ready;toggled=>{root.focus-close=self.checked;root.save-settings();}}
  CheckBox{text:"Displayhelligkeit koppeln";checked:root.linked;enabled:root.settings-ready;toggled=>{root.linked=self.checked;root.save-settings();}}
- CheckBox{text:"Mit Windows starten (im Tray)";checked:root.autostart;enabled:root.settings-ready;toggled=>{root.autostart=self.checked;root.save-settings();}}
+ CheckBox{text:Platform.autostart-label;checked:root.autostart;enabled:root.settings-ready;toggled=>{root.autostart=self.checked;root.save-settings();}}
  }}
  Card{VerticalLayout{padding:14px;spacing:12px;
  CheckBox{text:"NexSearch aktivieren";checked<=>root.search-enabled;enabled:root.settings-ready;toggled=>{root.dropdown-open=false;root.save-settings();}}
@@ -329,7 +332,7 @@ export component MainWindow inherits Window {
  }}
  Hint{text:root.settings-blocked?"Die vorhandene Datei bleibt unverändert. Zurücksetzen ersetzt sie durch Standardwerte.":"Lokal gespeichert · keine Konten · keine Telemetrie";}
  Button{text:"Einstellungen zurücksetzen";enabled:root.settings-ready;clicked=>{root.reset-settings();}}
- Hint{text:@tr("NexPanel {} · Windows 11", root.app-version)+"\nEsc und × blenden nur aus. Beenden über das Tray-Menü.";}
+ Hint{text:@tr("NexPanel {} · {}", root.app-version, Platform.os-name)+"\nEsc und × blenden nur aus. Beenden über das Tray-Menü.";}
  }
  }
  }

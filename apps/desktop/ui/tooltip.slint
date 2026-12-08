@@ -1,3 +1,4 @@
+import { Platform } from "platform.slint";
 // Hover tooltips. Slint has no tooltip for custom elements, so the window draws one overlay
 // (`HoverTip`, placed last in `MainWindow`) and each row (`TipRow`) reports when to show it.
 
@@ -64,7 +65,7 @@ export component HoverTip inherits Rectangle {
             height: 16px;
             text: root.text;
             color: #f3f4f8;
-            font-family: "Segoe UI";
+            font-family: Platform.font-family;
             font-size: 12px;
             overflow: elide;
             vertical-alignment: center;
