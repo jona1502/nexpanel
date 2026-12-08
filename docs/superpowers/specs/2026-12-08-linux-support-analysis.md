@@ -276,6 +276,92 @@ Prüfbar: komplett auf Windows (Regressionen sichtbar im bestehenden Windows-Job
 | 3.5 | `feat(linux): alarm, error dialogs` | Sound/Notification-Fallbacks | S |
 | 3.6 | `feat: platform specific UI strings and font` | Autostart-/Hotkey-/Versionstexte, Font-Fallback | S |
 
+#### Ergebnis Phase 3 (2026-12-08)
+
+- Je Schritt ein Commit (3.1 `feat(linux): XDG autostart`, 3.2 `feat(linux): single instance`,
+  3.3 `fix(linux): suspend-safe clock`, 3.4 `feat(linux): CPU/RAM sampler`, 3.5 `feat(linux): alarm,
+  error dialogs`, 3.6 `feat: platform specific UI strings and font`). Windows: `cargo fmt --check`,
+  `clippy --all-targets -D warnings`, `cargo test -p nexpanel` grün (370 + 15 Tests, vorher 343 + 15);
+  Linux-Cross-`check` und `clippy --all-targets -D warnings` (mit pkg-config-Stub) sauber. Die
+  Linux-Tests laufen nur im CI-Job `desktop-linux` und sind lokal nicht ausgeführt. Der CI-Lauf des
+  Phase-2-Pushs (`docs: record phase 2 results`) war vollständig grün (Windows und Linux).
+- Zweig `cfg(target_os = "linux")` ist da, `stub` ist jetzt `cfg(not(any(windows, target_os =
+  "linux")))`, aber nur für `platform`, `services/system` und `clock`. `hotkey`, `tray`,
+  `services/{audio,display}` behalten `cfg(not(windows))` (Linux-Backends erst Phase 4 bis 7).
+- Pure Teile liegen in eigenen Dateien mit `cfg(any(target_os = "linux", test))` und laufen daher
+  auch unter Windows: `platform/xdg_autostart.rs` (Dateiinhalt erzeugen/erkennen, Lesen/Schreiben/
+  Rollback mit übergebenem Pfad), `platform/desktop_tools.rs` (Kommandozeilen für Alarm/Dialog),
+  `services/system/procfs.rs` (`/proc/stat`, `/proc/meminfo`), `clock::timespec_ms`.
+- **3.1 Autostart:** `$XDG_CONFIG_HOME/autostart/nexpanel.desktop` (Fallback `~/.config`), geschrieben
+  nur bei `write`/`restore` (also auf Nutzerbefehl, wie unter Windows). `Exec=` ist der Pfad in
+  Anführungszeichen plus `--background`, gequotet nach Desktop-Entry-Spec auf beiden Ebenen (`"`,
+  `` ` ``, `$`, `\` mit Backslash, Backslash im Dateiwert verdoppelt, `%` zu `%%`). Aktiv = `Exec` genau
+  gleich (groß/klein zählt), `Hidden=true` und `X-GNOME-Autostart-enabled=false` schalten ab (Windows
+  `StartupApproved`-Pendant). Schreiben über Temp-Datei + `rename`. `Saved = Option<String>` (Dateiinhalt),
+  Rollback stellt auch eine vom Nutzer bearbeitete Datei bytegleich her. Pfad ohne gültiges UTF-8 oder mit
+  Zeilenumbruch ist ein Fehler. Tests nutzen `tempfile`, nie `~/.config`.
+- **3.2 Single Instance:** exklusiver `flock` auf `nexpanel.lock` per `std::fs::File::try_lock`
+  (stabil seit Rust 1.89, kein `libc` dafür nötig) plus Unix-Socket `nexpanel.sock` für "Öffnen".
+  Beides in `$XDG_RUNTIME_DIR`; ohne diese Variable ein privates `0700`-Verzeichnis
+  `<tmp>/nexpanel-<uid>` (Besitzer, Modus und "kein Symlink" werden geprüft, sonst Fehler). Die zweite
+  Instanz verbindet sich (bis 20 Versuche à 50 ms, falls die erste noch bindet) und beendet sich;
+  ohne `signal_open` (autostart `--background`) bleibt sie still. Ein Socket nach Absturz wird ersetzt,
+  der Lock verfällt mit dem Prozess. Tests: Ablauf im Prozess, Stale-Socket, `private_dir`, und ein
+  Test mit zwei Prozessen (der Test startet sich selbst als Halter über `current_exe`).
+- **3.3 Uhr:** `clock_gettime(CLOCK_BOOTTIME)`, Fallback `Instant` nur bei Fehlschlag des Syscalls.
+- **3.4 CPU/RAM:** `/proc/stat` wird in das `GetSystemTimes`-Layout abgebildet (`idle` = idle + iowait,
+  `user` = user + nice, `kernel` = system + irq + softirq + steal + idle), damit `cpu_percent` unverändert
+  bleibt. RAM aus `MemTotal`/`MemAvailable` (Fallback free + buffers + cached). GPU/VRAM sind `None`, die
+  UI zeigt "nicht verfügbar" (Entscheidung 4).
+- **3.5 Alarm/Dialoge:** Alarm startet `canberra-gtk-play -i bell`, sonst `paplay`/`pw-play` mit
+  `bell.oga` (erstes vorhandenes, ohne zu warten, Kindprozess wird in einem Thread eingesammelt), sonst
+  Terminal-BEL. Start- und Shutdown-Fehler: `zenity`, sonst `kdialog`, sonst `notify-send`, nur mit
+  `DISPLAY`/`WAYLAND_DISPLAY`, immer zusätzlich stderr. Argumente sind einzelne Werte (keine Shell),
+  `zenity --no-markup`. Ein `main.rs`-Zweig `report_startup_error` ruft unter Linux das Plattform-Pendant.
+  Bewusst nicht gebaut: Notification als Alarm-Ersatz (Phase 5.2 liefert `org.freedesktop.Notifications`).
+- **3.6 UI-Texte/Schrift:** neue `ui/platform.slint` mit `global Platform` (Schrift, Autostart-Label,
+  OS-Name, Helligkeitshinweis), Defaults = unveränderte Windows-Texte (Test prüft sie gegen
+  `UiStrings::WINDOWS`). Jedes Fenster hat eine eigene Global-Instanz; `apply_platform_strings` setzt sie in
+  Panel und Suchfenster. Linux: "Bei der Anmeldung starten (im Tray)", "NexPanel x · Linux", Systemschrift
+  (`font-family` leer statt "Segoe UI"). `Hotkey::label()` nennt die Super-Taste "Super" außerhalb von
+  Windows (`label_with` für feste Namen), die Hotkey-Namen im Dropdown kommen jetzt aus Rust
+  (`SearchHotkey::ALL`), der Slint-Default bleibt als Windows-Wert.
+- **Neue Abhängigkeit:** `libc = "0.2"` unter `[target.'cfg(target_os = "linux")'.dependencies]`; sie
+  steckt schon im Lockfile (Slint/winit), nur der Eintrag von `nexpanel` kam dazu. Gebraucht für
+  `clock_gettime(CLOCK_BOOTTIME)` und `getuid` (privates Fallback-Verzeichnis); `std` bietet beides nicht.
+- Abweichungen vom Plan: Single-Instance ohne `libc::flock` (std genügt); `config::xdg_config_home` und
+  `config::xdg_runtime_dir` als öffentliche Helfer ergänzt; das Fenster-Label "Win" ist nicht mehr
+  fest im Slint-Text.
+- Offen für Phase 4 und später: (1) Standard-Hotkey unter Linux (Entscheidung 7) und
+  `SearchHotkey`-Varianten (`Super+Leertaste`/`Strg+Leertaste`) fehlen noch; `Alt+Leertaste` bleibt
+  vorerst Default. (2) Windows-Wortlaut in NexSearch-Befehlen (`nexsearch/commands.rs`: Untertitel
+  "Toggle start with Windows", Alias "start with windows") und im Tray-Menü ("Mit Windows starten",
+  `tray/windows.rs`) ist noch fest; das Tray-Menü gehört zu 5.1. (3) Ein Autostart-`Exec` für
+  Wayland-Sitzungen müsste `WINIT_UNIX_BACKEND=x11` setzen (Entscheidung 1); bisher steht nur
+  `"<exe>" --background` drin. (4) Das `.desktop` hat kein `Icon=` (Phase 9.3). (5) `wait_for_process_exit`
+  und `SystemNotifier` sind unter Linux weiter Attrappen. (6) Update-Pfad, `main.rs` `--wait-pid` unter
+  Linux nicht geprüft (Updater bleibt aus).
+- Handtests unter Linux (**nicht ausgeführt**, nur Windows-Host verfügbar):
+  1. Einstellungen > "Bei der Anmeldung starten" einschalten: `~/.config/autostart/nexpanel.desktop` entsteht,
+     `Exec=` zeigt auf die laufende Binärdatei; ausschalten: Datei weg. Im GNOME-Tweaks/KDE-Systemeinstellungen
+     abschalten (`Hidden`/`X-GNOME-Autostart-enabled=false`): die App zeigt den Schalter als aus.
+  2. Pfad mit Leerzeichen und Anführungszeichen (`/tmp/a b/"x"/nexpanel`): Autostart anlegen, ab- und
+     anmelden, App startet mit `--background`.
+  3. `nexpanel` zweimal starten: zweite Instanz beendet sich, das Panel der ersten öffnet sich; mit
+     `nexpanel --background` als zweiter bleibt alles still. Ohne `XDG_RUNTIME_DIR` (`env -u
+     XDG_RUNTIME_DIR nexpanel`) legt sie `/tmp/nexpanel-<uid>` mit Modus 700 an. Erste Instanz mit
+     `kill -9` beenden: Neustart funktioniert (Lock frei, altes Socket ersetzt).
+  4. Countdown 2 min starten, Rechner suspendieren (`systemctl suspend`) 1 min, aufwecken: der Countdown
+     hat die Standby-Zeit verbraucht.
+  5. System-Tab: CPU-Balken reagiert unter Last (`stress-ng` oder `yes > /dev/null`), RAM
+     stimmt mit `free -m` ("available") überein, GPU zeigt "nicht verfügbar".
+  6. Timer ablaufen lassen: Klang kommt (mit und ohne installiertes `canberra-gtk-play`); ein
+     Start-/Shutdown-Fehler (z. B. Config-Ordner schreibgeschützt) zeigt einen zenity/kdialog-Dialog.
+  7. Texte: Einstellungen zeigen "Bei der Anmeldung starten (im Tray)", Versionszeile "· Linux",
+     Hotkey-Dropdown "Super+Alt+Leertaste", keine Segoe-Ersatzoptik (Systemschrift, Dropdown, Tooltips und
+     Suchfenster prüfen). Ungeklärt bis dahin: ob ein leerer `font-family` in Slint wirklich die
+     Standardschrift wählt (so dokumentiert, nicht gesehen).
+
 ### 3.4 Phase 4: NexSearch
 
 | # | Commit | Inhalt | Aufw. |
