@@ -3,7 +3,8 @@
 //! Decision: countdown and stopwatch run on a *monotonic* clock that keeps counting during
 //! standby/hibernate (`QueryInterruptTime`, 100 ns units since boot, includes sleep; the
 //! `Unbiased` variant would exclude it, and `std::time::Instant` is not guaranteed to count
-//! sleep on Windows, so it is only the non-Windows fallback). Wall-clock jumps (manual change,
+//! sleep on Windows, so it is only the fallback for other systems; on Linux `CLOCK_BOOTTIME`
+//! plays the role of `QueryInterruptTime`). Wall-clock jumps (manual change,
 //! NTP, DST/timezone fiddling) therefore never change a running timer. The wall clock is only
 //! sampled to *detect and log* such jumps (`DriftDetector`). Timer state is not persisted over
 //! restarts, so no wall-clock deadline is stored.
@@ -20,11 +21,41 @@ pub fn mono_ms() -> u64 {
     // SAFETY: plain call without arguments; returns 100 ns units.
     unsafe { windows::Win32::System::WindowsProgramming::QueryInterruptTime() / 10_000 }
 }
-#[cfg(not(windows))]
+/// Linux: `CLOCK_BOOTTIME` counts suspend too; `CLOCK_MONOTONIC` (what `Instant` reads) stops
+/// while the machine sleeps, which would let a countdown run late after resume.
+#[cfg(target_os = "linux")]
 pub fn mono_ms() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec for the duration of the call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } == 0 {
+        return timespec_ms(now.tv_sec, now.tv_nsec);
+    }
+    // Cannot happen on a kernel with CLOCK_BOOTTIME (2.6.39); keeps the timers alive anyway.
+    instant_ms()
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn mono_ms() -> u64 {
+    instant_ms()
+}
+/// Milliseconds since the first call, from `Instant` (not suspend-safe on Linux).
+#[cfg(not(windows))]
+fn instant_ms() -> u64 {
     use std::{sync::OnceLock, time::Instant};
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+/// `struct timespec` fields (`time_t`/`c_long`, 32 or 64 bit) to milliseconds; a negative or
+/// overflowing value saturates.
+#[cfg(any(target_os = "linux", test))]
+fn timespec_ms(secs: impl Into<i64>, nanos: impl Into<i64>) -> u64 {
+    let ms = secs
+        .into()
+        .saturating_mul(1_000)
+        .saturating_add(nanos.into().clamp(0, 999_999_999) / 1_000_000);
+    ms.max(0) as u64
 }
 
 /// Wall clock as epoch milliseconds (can jump).
@@ -113,5 +144,35 @@ mod tests {
     fn real_monotonic_clock_does_not_go_backwards() {
         let a = mono_ms();
         assert!(mono_ms() >= a);
+    }
+
+    #[test]
+    fn timespec_converts_to_whole_milliseconds() {
+        assert_eq!(timespec_ms(0, 0), 0);
+        assert_eq!(
+            timespec_ms(1, 999_999),
+            1_000,
+            "sub-millisecond part is dropped"
+        );
+        assert_eq!(timespec_ms(3_600, 250_000_000), 3_600_250);
+        assert_eq!(timespec_ms(-5, 0), 0);
+        assert_eq!(timespec_ms(i64::MAX, 0), i64::MAX as u64);
+    }
+
+    /// `CLOCK_BOOTTIME` is `CLOCK_MONOTONIC` plus the time spent suspended, so it never reads
+    /// less; reading MONOTONIC first makes the comparison race-free.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn boottime_is_not_behind_the_monotonic_clock() {
+        let mut monotonic = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: valid, writable timespec.
+        let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut monotonic) };
+        assert_eq!(status, 0);
+        let floor = timespec_ms(monotonic.tv_sec, monotonic.tv_nsec);
+        assert!(mono_ms() >= floor);
+        assert!(mono_ms() > 0);
     }
 }
