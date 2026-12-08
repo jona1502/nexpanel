@@ -333,9 +333,15 @@ pub fn view(s: &SystemSnapshot) -> SystemView {
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod native;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod native;
+#[cfg(not(any(windows, target_os = "linux")))]
 #[path = "stub.rs"]
 mod native;
+// Pure text parsers; tested on every host.
+#[cfg(any(target_os = "linux", test))]
+mod procfs;
 
 #[cfg(test)]
 mod tests {
@@ -591,7 +597,7 @@ mod tests {
         tx.send(SystemCommand::Shutdown).unwrap();
         worker.join().unwrap();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn live_sample_is_plausible() {
         let mut s = native::Sampler::default();
