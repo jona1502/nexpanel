@@ -1,14 +1,24 @@
 //! Linux backend of the platform layer: XDG autostart and the single-instance guard. Window
 //! placement, tray notifications and the like are still no-ops here until their phases land.
 pub use super::linux_instance::Instance;
-use super::{Autostart, Notifier, xdg_autostart};
+use super::{Autostart, Notifier, desktop_tools, xdg_autostart};
 use std::{io, path::PathBuf};
 
 pub fn hide_from_alt_tab(_: &slint::Window) {}
 pub fn position(_: &slint::Window) {}
-pub fn alarm() {}
+/// Timer alarm sound through the desktop's sound theme (`canberra-gtk-play`, `paplay`,
+/// `pw-play`); not waiting for it, terminal bell if no player exists.
+pub fn alarm() {
+    desktop_tools::play_alarm();
+}
+/// Dialog (`zenity`, `kdialog`, else a notification) when settings could not be saved at exit;
+/// always on stderr too.
 pub fn report_shutdown_error(error: &str) {
-    eprintln!("{error}");
+    desktop_tools::show_error("NexPanel – Einstellungen nicht gespeichert", error);
+}
+/// Same for a failed start.
+pub fn report_startup_error(error: &str) {
+    desktop_tools::show_error("NexPanel – Start fehlgeschlagen", error);
 }
 
 /// `$XDG_CONFIG_HOME/autostart/nexpanel.desktop` (fallback `~/.config`). Only resolves the

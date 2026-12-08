@@ -136,6 +136,9 @@ pub use windows::*;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_instance;
+// Pure command lines plus `std::process`; its tests run on every host.
+#[cfg(any(target_os = "linux", test))]
+mod desktop_tools;
 #[cfg(target_os = "linux")]
 pub use linux::*;
 #[cfg(not(any(windows, target_os = "linux")))]

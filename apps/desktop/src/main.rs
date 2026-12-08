@@ -426,7 +426,11 @@ fn report_startup_error(message: &str) {
         );
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn report_startup_error(message: &str) {
+    platform::report_startup_error(message);
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn report_startup_error(message: &str) {
     eprintln!("{message}");
 }
