@@ -9,10 +9,11 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use super::{
-    desktop_entry::{self, DesktopEntry},
+    desktop_entry::{self, DesktopEntry, LaunchPlan},
     launcher::{AppEntry, AppSource},
 };
 
@@ -51,6 +52,36 @@ pub fn is_executable_file(path: &Path) -> bool {
     {
         path.is_file()
     }
+}
+
+/// Reads `path` (a `.desktop` file of the index) and builds the command to start it. Never
+/// starts anything. Fails for a file that is no longer there or no longer an application.
+pub fn plan_from_file(path: &Path, locales: &[String]) -> Result<LaunchPlan, String> {
+    if path.extension().is_none_or(|ext| ext != "desktop") {
+        return Err(format!("{} ist kein .desktop-Eintrag", path.display()));
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Err(format!("{} ist keine gültige Datei", path.display()));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let entry = desktop_entry::parse(&String::from_utf8_lossy(&bytes), locales)
+        .ok_or_else(|| format!("{} ist kein startbarer Anwendungseintrag", path.display()))?;
+    let file = path
+        .to_str()
+        .ok_or_else(|| "Pfad ist kein gültiges UTF-8".to_string())?;
+    desktop_entry::launch_plan(&entry, file).map_err(|e| e.to_string())
+}
+
+/// The process for `plan`: the program with each argument as its own value. No shell is
+/// involved, so nothing in an argument can run as a command.
+pub fn command(plan: &LaunchPlan) -> Command {
+    let mut command = Command::new(&plan.argv[0]);
+    command.args(&plan.argv[1..]);
+    if let Some(dir) = &plan.working_dir {
+        command.current_dir(dir);
+    }
+    command
 }
 
 pub struct DesktopEntrySource {
@@ -399,6 +430,57 @@ mod tests {
         assert_eq!(names(&source(&[dir.path()])), ["Linked"]);
     }
 
+    #[test]
+    fn plan_from_file_builds_the_command_without_starting_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "app.desktop",
+            "[Desktop Entry]\nType=Application\nName=Demo\nName[de]=Beispiel\n\
+             Exec=demo --title \"%c\" %U\nPath=/opt/demo\n",
+        );
+        let file = dir.path().join("app.desktop");
+        let plan = plan_from_file(&file, &["de".to_string()]).unwrap();
+        assert_eq!(plan.argv, ["demo", "--title", "Beispiel"]);
+        assert_eq!(plan.working_dir.as_deref(), Some("/opt/demo"));
+        let command = command(&plan);
+        assert_eq!(command.get_program(), "demo");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["--title", "Beispiel"]);
+        assert_eq!(command.get_current_dir(), Some(Path::new("/opt/demo")));
+    }
+
+    #[test]
+    fn plan_from_file_refuses_what_it_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "term.desktop", &app("Term", "Terminal=true"));
+        write(dir.path(), "bad.desktop", "garbage");
+        write(dir.path(), "x.txt", &app("Txt", ""));
+        for name in ["term.desktop", "bad.desktop", "x.txt", "missing.desktop"] {
+            assert!(
+                plan_from_file(&dir.path().join(name), &[]).is_err(),
+                "{name}"
+            );
+        }
+        assert!(plan_from_file(dir.path(), &[]).is_err(), "a folder");
+    }
+
+    #[test]
+    fn hostile_names_and_paths_stay_single_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "evil $(id) `x`;rm.desktop",
+            "[Desktop Entry]\nType=Application\nName=a; reboot\nExec=app %c %k\n",
+        );
+        let file = dir.path().join("evil $(id) `x`;rm.desktop");
+        let plan = plan_from_file(&file, &[]).unwrap();
+        assert_eq!(plan.argv.len(), 3);
+        assert_eq!(plan.argv[1], "a; reboot");
+        assert_eq!(plan.argv[2], file.to_str().unwrap());
+        let args: Vec<_> = command(&plan).get_args().map(|a| a.to_owned()).collect();
+        assert_eq!(args.len(), 2);
+    }
     #[test]
     fn from_env_does_not_panic_and_reads_nothing_by_itself() {
         // Building the source only collects folder names; scanning is the caller's decision.

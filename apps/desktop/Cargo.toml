@@ -28,6 +28,9 @@ windows-core = "=0.62.2"
 # `std` has neither. Already in the lockfile through the windowing stack.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# System clipboard for NexSearch results (X11 and Wayland data-control); already in the lockfile
+# through the windowing stack (Slint uses it for text fields), so it adds no new package.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [build-dependencies]
 slint-build = "=1.18.1"

@@ -2582,6 +2582,7 @@ dependencies = [
 name = "nexpanel"
 version = "0.2.2"
 dependencies = [
+ "arboard",
  "embed-resource",
  "image",
  "libc",

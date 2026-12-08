@@ -404,15 +404,21 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{copy_text, launch, place_on_cursor_monitor};
+
+// Systems without a backend.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn place_on_cursor_monitor(_: &slint::Window, _: f32, _: SearchPosition) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn launch(_: &Path) -> Result<(), String> {
-    Err("Starten benötigt Windows".into())
+    Err("Starten wird auf diesem System nicht unterstützt".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn copy_text(_: &str) -> Result<(), String> {
-    Err("Zwischenablage benötigt Windows".into())
+    Err("Zwischenablage wird auf diesem System nicht unterstützt".into())
 }
 
 #[cfg(test)]
