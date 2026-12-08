@@ -514,6 +514,118 @@ Prüfbar: komplett auf Windows (Regressionen sichtbar im bestehenden Windows-Job
 | 5.4 | `feat(linux): resume and display events` | logind `PrepareForSleep`, RandR/Polling → `Resumed`/`DisplayChange` | S-M |
 | 5.5 | `feat(linux): focus-close behavior` | Blur-Logik auf Mutter/KWin testen, ggf. `is_foreground`-Ersatz | M |
 
+#### Ergebnis Phase 5 (2026-12-09)
+
+- Commits: `fix(linux): fuzzy command test independent of the autostart alias` (CI-Fix, siehe unten),
+  `refactor(linux): share X11 pointer and work area query in platform`, `feat(linux): tray icon sizes 48 and
+  64 px`, `feat(linux): platform specific tray menu wording`, `feat(linux): wait for a process to exit`,
+  `feat(linux): popup placement` (5.3), `feat(linux): status notifier tray` (5.1, dazu der Resume-Teil von
+  5.4), `feat(linux): notifications` (5.2). Windows: `cargo fmt --check`, `clippy --all-targets -D warnings`,
+  `cargo test -p nexpanel` grün (457 + 15 Tests, vorher 428 + 15). Linux-Cross-`check` und `clippy
+  --all-targets -D warnings` (pkg-config-Stub) sauber. Die Linux-Tests laufen nur im CI-Job `desktop-linux`
+  und sind lokal nicht ausgeführt.
+- **CI-Befund zu `docs: record phase 4 results` (7e8669e):** Windows und Website grün, Linux rot. Ein Test:
+  `nexsearch::commands::tests::fuzzy_subsequence` erwartete für "stg" nur den Einstellungen-Befehl; "stg" ist
+  auch Teilfolge des Linux-Alias "start at login", also kam `ToggleAutostart` dazu. Reiner Testfehler, kein
+  Produktfehler; der Test nutzt jetzt "stngs" (nur "settings" passt, auf beiden Systemen).
+- **Tray (5.1):** `tray/linux.rs`, StatusNotifierItem über `ksni` (zbus, ohne GTK/libappindicator) mit
+  dbusmenu-Kontextmenü in der Reihenfolge des Windows-Menüs (Öffnen, Einstellungen, Autostart mit Haken,
+  Beenden). Linksklick (`Activate`) = `TrayEvent::Toggle`, Menüeinträge = `Open`/`Settings`/`ToggleAutostart`/
+  `Quit`, Benachrichtigungsklick = `NotificationClicked`, Aufwachen = `Resumed`: derselbe neutrale
+  `TrayEvent`-Kanal wie unter Windows. Der Dienst läuft im Thread `nexpanel-tray`; seine Rückrufe schicken die
+  Ereignisse per `slint::invoke_from_event_loop` in den UI-Thread (`tray/linux_bridge.rs`), wo der nicht
+  `Send`-fähige Handler aus `TrayHost::new` liegt (Muster wie beim Hotkey). Der Haken im Menü wird in
+  `menu_about_to_show` aus dem UI-Thread gelesen (höchstens 250 ms Wartezeit, sonst der letzte Wert); ein
+  Klick auf den Eintrag kippt ihn sofort. `Drop` sendet das Stoppsignal, der Thread ruft `Handle::shutdown` und
+  wird mit 2 s Grenze gejoint (sonst freigegeben, mit Log). Das Icon kommt als `IconPixmap` (ARGB32, alle
+  sechs Größen, der Host wählt), kein Theme-Name.
+- **Ohne Tray bedienbar:** `TrayHost::new` schlägt unter Linux nie fehl. Ohne Sitzungsbus (`spawn` meldet
+  einen Fehler) oder ohne `org.kde.StatusNotifierWatcher` (vanilla GNOME) wird gewarnt und die App läuft
+  weiter; `assume_sni_available(true)` hält den Dienst am Leben, das Icon erscheint von selbst, sobald ein
+  Watcher auftaucht (Erweiterung aktiviert, Shell neu gestartet). Neu `TrayHost::available()` (Windows `true`,
+  Stub `false`): ist das Icon unsichtbar, öffnet `main` das Panel beim Start, auch bei `--background`. Der
+  zweite Start (`SingleInstance` öffnet das Panel der ersten) und der NexSearch-Hotkey gehen ohnehin.
+- **Resume (5.4, nur Teil):** `tray/linux_resume.rs` hört auf logind `PrepareForSleep` (Systembus) und meldet
+  `Resumed` bei `false`. Der Thread lebt bis Prozessende (ein blockierender Signal-Iterator ist nicht
+  unterbrechbar; nach `Drop` verwirft die Brücke seine Ereignisse). **Display-Wechsel (RandR) bewusst nicht:**
+  Entscheidung 4 lässt Hotplug in v1 weg, und der Linux-Display-Worker existiert erst ab Phase 7 (`DisplayChange`
+  hätte keinen Empfänger); Phase 7.3.
+- **Benachrichtigungen (5.2):** `platform/linux_notify.rs`, `org.freedesktop.Notifications.Notify` über zbus
+  (blockierende API, kein `notify-send`, kein `libnotify`). Ein Arbeitsthread hält die Verbindung (Verbindung
+  beim ersten Aufruf und nach einem Fehler neu), der UI-Thread wartet höchstens 1,5 s; ohne Bus oder Server
+  gibt `notify` `false` zurück und `main` spielt den Alarmton (wie bei Windows mit Fokus-Assistent). Die
+  Aktion `default` (Klick auf das Banner) kommt als `ActionInvoked`, ein zweiter Thread vergleicht die ID mit
+  der eigenen und meldet `NotificationClicked`. Ein zweiter Timer ersetzt das vorherige Banner
+  (`replaces_id`). Hinweise `desktop-entry=nexpanel` und `sound-name=alarm-clock-elapsed`. Rein und getestet
+  (`platform/notification.rs`): Argumente, Steuerzeichen entfernen, Klick-Entscheidung.
+- **Popup-Platzierung (5.3):** `XInfo`/`_NET_WORKAREA`/Zeigerabfrage liegen jetzt in `platform/x11.rs`, die reinen
+  Entscheidungen in `platform/placement.rs` (vorher `search_window/placement.rs`); Suchfenster und Popup teilen
+  beides. `platform::position` ankert am Klickpunkt von `Activate(x, y)` (gültig 2 s, (0, 0) = unbekannt), sonst
+  am Zeiger, sonst in der Ecke des Primärmonitors neben dem Panel (Arbeitsbereich oben kleiner = oben rechts,
+  sonst unten rechts). Der Ankerpunkt bleibt, solange das Fenster sichtbar ist (die Funktion läuft mehrfach
+  pro Öffnen). Die Berechnung selbst ist `popup_bounds_at` mit `Anchor::Point`, unverändert von Windows. In
+  einer Wayland-Sitzung wird der Zeiger nicht benutzt (XWayland sieht ihn über dem Panel nur veraltet), dort
+  zählen Klickpunkt und Ecke.
+- **Phase-4-Reste:** Tray-Menü-Wortlaut über `UiStrings::tray_autostart` ("Mit Windows starten" unverändert;
+  Linux "Bei der Anmeldung starten"); `wait_for_process_exit` pollt `kill(pid, 0)` plus `/proc/<pid>/stat`
+  (Zombie = beendet; Schleife und Parser rein und auf allen Systemen getestet; pid 0 und Werte über `i32::MAX`
+  blockieren nie); `TRAY_ICON_SIZES` und die eingebetteten PNGs (`platform::TRAY_ICON_PNGS`, jetzt auch von
+  Windows genutzt) um 48 und 64 px erweitert. **Windows-Folge:** bei `SM_CXSMICON` ab 40 px (≥ 250 % Skalierung) wird
+  nun das 48-px-Icon statt dem 32-px-Icon gewählt (beide aus derselben Vorlage). Die neuen PNGs sind aus
+  `tray-32.png` hochskaliert (bikubisch), eine größere Vorlage gibt es nicht; mit einer Vektorquelle in 9.3 ersetzen.
+- **Neue Abhängigkeiten** (nur `[target.'cfg(target_os = "linux")'.dependencies]`, alle reines Rust):
+  `ksni 0.3` (`default-features = false`, Features `async-io` und `blocking`) und `zbus 5` (`default-features =
+  false`, `async-io`, `blocking-api`; schon im Baum über die Barrierefreiheit von Slint, jetzt direkt gelistet).
+  Neu im Lockfile: `ksni`, `arc-swap`, `crossbeam-queue`, `pastey`, `task-local`; `async-io`/`async-executor`
+  teilen sich ksni, zbus und accesskit. Begründung: SNI samt dbusmenu selbst zu schreiben wäre ein Vielfaches
+  (Entscheidung 6); `tray-icon` zieht GTK. zbus direkt statt `notify-rust`/`libnotify`, weil die
+  Benachrichtigung nur einen Aufruf und ein Signal braucht und das Klick-Signal ohnehin eine Verbindung
+  verlangt. **CI-apt-Liste unverändert:** keine neue System-Bibliothek (kein `libdbus`, zbus spricht den Socket
+  direkt).
+- **5.5 (Fokus/Blur):** kein Code. `is_foreground` bleibt `true`, `tray_pressed` `false` (SNI gibt kein
+  Icon-Rechteck). Das Verhalten "Klick auf das Icon bei offenem Popup" hängt daher an der Zeitnahme des
+  Zustandsautomaten (`BLUR_FALLBACK_MS` = 250 ms zwischen Blur und Toggle); ob KWin/Mutter den Klick schnell
+  genug liefern, zeigt nur der Handtest 7. Falls nicht, wäre der Ersatz ein Zeitfenster nach `Activate`
+  (Phase 6+).
+- Abweichungen: (1) 5.4 nur Resume, kein Display-Ereignis (s. o.). (2) `TrayHost::new` hat unter Linux nie
+  `Err` (Plan: Start abbrechen wie unter Windows), wegen "App muss bedienbar bleiben". (3) `Notifier` ist
+  weiter ein reiner Trait um `SystemNotifier`, `tray::notify` auf Linux ruft ihn auf (nicht umgekehrt). (4)
+  `search_window/placement.rs` ist nach `platform/placement.rs` gezogen (Rechenkern und Tests unverändert,
+  neu dazu `select`, `usable_click`, `anchor_point`, `corner_point`).
+- Offen für Phase 6 und später: (1) `Activate(x, y)` von KDE sind logische Koordinaten, die unter X11/XWayland
+  mit Skalierung ungleich 1 nicht zu den physischen Monitorwerten passen (ungeprüft; die Klemmung hält das
+  Popup im Arbeitsbereich); die AppIndicator-Erweiterung von GNOME liefert vermutlich (0, 0) und damit die Ecke
+  oben rechts. (2) Ob GNOMEs AppIndicator den Linksklick als `Activate` weitergibt oder das Menü öffnet
+  (`MENU_ON_ACTIVATE` ist aus), ist ungeprüft. (3) Das Banner zeigt ohne installierte `nexpanel.desktop` ein
+  generisches Icon (Phase 9.3, ebenso `Icon=` im Autostart). (4) Kein Display-Hotplug (7.3), kein
+  `MappingNotify` beim Hotkey. (5) Die PNGs 48/64 px sind hochskaliert. (6) `is_foreground`-Ersatz und
+  Klick-Race bei geöffnetem Popup nach Handtest 7. (7) Die Threads `nexpanel-notify`, `-notify-clicks` und
+  `-resume` enden erst mit dem Prozess.
+- Handtests unter Linux (**nicht ausgeführt**, nur Windows-Host verfügbar):
+  1. Ubuntu 24.04 (GNOME, AppIndicator-Erweiterung an) und KDE Plasma 6: Icon erscheint, ist scharf (auch
+     bei 200 % Skalierung), Tooltip "NexPanel – Systemsteuerung". Rechtsklick: Öffnen, Einstellungen,
+     "Bei der Anmeldung starten" mit Haken passend zur Einstellung, Beenden; jeder Eintrag tut, was er soll.
+  2. Haken: in den Einstellungen "Bei der Anmeldung starten" umschalten, Menü neu öffnen: Haken stimmt; im Menü
+     anklicken: Einstellung und Haken ändern sich, `~/.config/autostart/nexpanel.desktop` entsteht/verschwindet.
+  3. Linksklick: Popup öffnet sich an der Klickstelle (Panel unten und oben, zwei Monitore mit verschiedener
+     Skalierung, Klick auf dem zweiten), liegt im Arbeitsbereich, deckt das Panel nicht ab; erneuter Klick
+     schließt es; Esc schließt es. GNOME-Wayland-Sitzung (XWayland): Popup erscheint in der Ecke oben rechts.
+  4. Vanilla-GNOME ohne AppIndicator-Erweiterung (oder `gnome-extensions disable`): kein Icon, im Log "Kein
+     StatusNotifierWatcher", das Panel öffnet sich beim Start, auch mit `--background`; Erweiterung aktivieren:
+     das Icon erscheint ohne Neustart. Zweiter Start öffnet das Panel. `env -u DBUS_SESSION_BUS_ADDRESS nexpanel`:
+     Warnung im Log, kein Absturz.
+  5. Beenden über das Menü: Prozess endet zügig (kein "Tray-Thread beendet sich nicht" im Log); Icon
+     verschwindet; zweimal hintereinander starten/beenden ohne Rest.
+  6. Timer von 5 s ablaufen lassen: Banner "Timer abgelaufen", Klick darauf öffnet das Panel auf dem Timer-Tab;
+     zweiter Ablauf ersetzt das Banner; ohne Benachrichtigungsdienst (`systemctl --user stop` des Dienstes
+     bzw. Bus entfernen) kommt der Alarmton.
+  7. Popup offen, Klick auf das Tray-Icon: schließt (nicht "schließt und öffnet sofort wieder"), unter KDE und
+     GNOME. Klick außerhalb schließt das Popup ebenfalls (Blur).
+  8. `systemctl suspend`, Timer läuft über das Standby-Ende: nach dem Aufwachen im Log ein `Resumed`-Prüflauf,
+     Timer korrekt.
+  9. Neustart der Shell (GNOME unter X11 `Alt+F2`, `r`; KDE `plasmashell --replace`): Icon kommt zurück.
+  10. Zweiter Monitor getrennt/angeschlossen: kein Absturz (Display-Ereignisse sind in v1 aus).
+
 ### 3.6 Phase 6 bis 9
 
 | Phase | Inhalt | Aufw. |
