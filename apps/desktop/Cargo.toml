@@ -31,6 +31,10 @@ libc = "0.2"
 # System clipboard for NexSearch results (X11 and Wayland data-control); already in the lockfile
 # through the windowing stack (Slint uses it for text fields), so it adds no new package.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# X11 client for the global hotkey (key grab on the root window) and, later, the popup placement.
+# Pure Rust (no libxcb); already in the lockfile through winit, only the `xkb` request set
+# (detectable auto-repeat) is enabled on top.
+x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
 
 [build-dependencies]
 slint-build = "=1.18.1"

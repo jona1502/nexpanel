@@ -397,6 +397,23 @@ fn apply_countdown_action(
         timer.start(now);
     }
 }
+/// winit 0.30 has no environment variable for the backend (`WINIT_UNIX_BACKEND` was removed in
+/// 0.29, it only looks at `WAYLAND_DISPLAY` first and `DISPLAY` second). v1 runs on X11, also in a
+/// Wayland session through XWayland (the hotkey grab and the popup placement need X11), so the
+/// event loop is told to use it. Without an X server the default stays and the missing hotkey is
+/// reported by the settings tab.
+#[cfg(target_os = "linux")]
+fn x11_event_loop_builder() -> Option<slint::winit_030::EventLoopBuilder> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    if !platform::force_x11(std::env::var_os("DISPLAY").as_deref()) {
+        log::info!("Kein DISPLAY gesetzt, Fenster-Backend wird nicht erzwungen");
+        return None;
+    }
+    let mut builder =
+        winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+    builder.with_x11();
+    Some(builder)
+}
 fn start_logging(args: &[String]) {
     nexpanel::logging::init();
     log::info!(
@@ -493,7 +510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(mode, Mode::Normal(_)) {
         start_logging(&args);
     }
-    slint::BackendSelector::new()
+    let selector = slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
@@ -506,12 +523,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 attributes
             }
-        })
-        .select()
-        .map_err(startup_error(
-            "Fenster-Backend nicht verfügbar",
-            capture_mode,
-        ))?;
+        });
+    #[cfg(target_os = "linux")]
+    let selector = match x11_event_loop_builder() {
+        Some(builder) => selector.with_winit_event_loop_builder(builder),
+        None => selector,
+    };
+    selector.select().map_err(startup_error(
+        "Fenster-Backend nicht verfügbar",
+        capture_mode,
+    ))?;
     let app = MainWindow::new().map_err(startup_error(
         "Fenster konnte nicht erstellt werden",
         capture_mode,

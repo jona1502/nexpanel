@@ -164,6 +164,14 @@ pub const UI: UiStrings = UiStrings::LINUX;
 #[cfg(not(any(windows, target_os = "linux")))]
 pub const UI: UiStrings = UiStrings::GENERIC;
 
+/// Whether the windows are forced onto the X11 backend: an X server is reachable (`DISPLAY` is
+/// set and not empty), which includes XWayland in a Wayland session. Without one the default
+/// choice of the windowing library stays.
+#[cfg(any(target_os = "linux", test))]
+pub fn force_x11(display: Option<&std::ffi::OsStr>) -> bool {
+    display.is_some_and(|value| !value.is_empty())
+}
+
 /// Autostart entry of the current user. `Saved` is whatever the backend needs to put the entry
 /// back exactly as it was (the raw Run value on Windows), so a failed settings save can be
 /// rolled back.
@@ -240,6 +248,15 @@ mod tests {
             assert_eq!(strings.font_family, "", "system font instead of Segoe UI");
         }
         assert_eq!(UI.super_key, if cfg!(windows) { "Win" } else { "Super" });
+    }
+
+    #[test]
+    fn x11_is_forced_only_when_an_x_server_can_be_reached() {
+        use std::ffi::OsStr;
+        assert!(force_x11(Some(OsStr::new(":0"))));
+        assert!(force_x11(Some(OsStr::new("localhost:10.0"))));
+        assert!(!force_x11(Some(OsStr::new(""))));
+        assert!(!force_x11(None));
     }
 
     #[test]

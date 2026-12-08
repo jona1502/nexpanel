@@ -2597,6 +2597,7 @@ dependencies = [
  "windows-core",
  "winreg 0.55.0",
  "wmi",
+ "x11rb",
 ]
 
 [[package]]

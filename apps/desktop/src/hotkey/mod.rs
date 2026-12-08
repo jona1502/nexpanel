@@ -4,6 +4,9 @@
 //! tested with a mock. The Win32 backend ([`SystemHotkey`]) owns a hidden message-only window on
 //! the UI thread; `WM_HOTKEY` is delivered by the message pump that `slint::run_event_loop`
 //! already runs, so no extra thread is needed.
+//!
+//! The Linux backend (`linux.rs`, X11 key grab via `x11rb`) waits for key presses on its own
+//! thread and hands them to the UI thread; its pure parts are in `linux_keys.rs`.
 
 /// Modifier keys of a [`Hotkey`], platform neutral. Each backend maps them to its own flags
 /// (`MOD_*` for `RegisterHotKey`, X11 masks, portal strings).
@@ -311,9 +314,16 @@ impl<B: HotkeyBackend> Drop for HotkeyManager<B> {
 mod windows;
 #[cfg(windows)]
 pub use windows::SystemHotkey;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::SystemHotkey;
+// Pure, so its tests also run on the Windows host.
+#[cfg(any(target_os = "linux", test))]
+mod linux_keys;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod stub;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use stub::SystemHotkey;
 
 #[cfg(test)]
