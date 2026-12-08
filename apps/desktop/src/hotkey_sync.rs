@@ -342,6 +342,34 @@ mod tests {
         );
     }
     #[test]
+    fn no_x_server_is_a_hint_while_on_and_never_a_balloon() {
+        // `SystemHotkey::new` of the X11 backend fails without a display (Wayland, no XWayland).
+        let down = Some(HotkeyStatus::from(HotkeyError::Unavailable));
+        let mut ctl = HotkeyControl::default();
+        let e = ctl.sync::<Mock>(None, down, want(true, A)).unwrap();
+        assert!(e.warning && e.balloon.is_none());
+        assert!(
+            e.status.contains("X11") && e.status.contains("XWayland"),
+            "{}",
+            e.status
+        );
+        let e = ctl.sync::<Mock>(None, down, want(false, A)).unwrap();
+        assert!(!e.warning && e.status.is_empty(), "off: no warning");
+    }
+    #[test]
+    fn lost_x_connection_at_register_time_is_reported_like_a_conflict() {
+        let (mut ctl, mut m, log) = rig(vec![Err(HotkeyError::Unavailable), Ok(())]);
+        let e = ctl.sync(Some(&mut m), None, want(true, A)).unwrap();
+        assert!(e.warning && e.balloon.is_some());
+        assert_eq!(m.status(), HotkeyStatus::Unavailable);
+        // Switching off and on retries once the server is back; the release finds nothing.
+        ctl.sync(Some(&mut m), None, want(false, A));
+        assert_eq!(log.borrow().unregistered, 0);
+        let e = ctl.sync(Some(&mut m), None, want(true, A)).unwrap();
+        assert!(!e.warning && e.balloon.is_none() && ctl.accepts_hotkey());
+        assert_eq!(m.status(), HotkeyStatus::Active);
+    }
+    #[test]
     fn missing_hotkey_window_warns_only_while_enabled() {
         let down = Some(HotkeyStatus::Failed(5));
         let mut ctl = HotkeyControl::default();
