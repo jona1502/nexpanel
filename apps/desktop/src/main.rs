@@ -320,6 +320,7 @@ fn config_from(app: &MainWindow) -> Config {
         close_on_focus_loss: app.get_focus_close(),
         linked_displays: app.get_linked(),
         autostart: app.get_autostart(),
+        search_enabled: app.get_search_enabled(),
         search_hotkey: SearchHotkey::from_index(app.get_hotkey_index()),
         search_position: SearchPosition::from_index(app.get_position_index()),
         auto_update_check: app.get_auto_update_check(),
@@ -356,6 +357,7 @@ fn apply_config(app: &MainWindow, c: &Config) {
     app.set_focus_close(c.close_on_focus_loss);
     app.set_linked(c.linked_displays);
     app.set_autostart(c.autostart);
+    app.set_search_enabled(c.search_enabled);
     app.set_hotkey_index(c.search_hotkey.index() as i32);
     app.set_position_index(c.search_position.index() as i32);
     app.set_auto_update_check(c.auto_update_check);

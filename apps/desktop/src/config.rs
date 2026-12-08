@@ -164,6 +164,11 @@ fn lenient_u64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64,
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_u64().unwrap_or(0))
 }
+/// Only a real JSON `true`/`false` counts; everything else becomes `true` (default on).
+fn lenient_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(true))
+}
 /// Number of tabs in the panel; `last_tab` is always below this.
 pub const TAB_COUNT: u8 = 5;
 /// Any value that is not an integer in `0..TAB_COUNT` (negative, huge, text) becomes 0
@@ -193,6 +198,9 @@ pub struct Config {
     /// Tab that was open when the panel was last closed (0 = Audio).
     #[serde(deserialize_with = "lenient_tab")]
     pub last_tab: u8,
+    /// NexSearch (hotkey and search window) is on (default). Off releases the hotkey.
+    #[serde(deserialize_with = "lenient_true")]
+    pub search_enabled: bool,
     /// Global hotkey for NexSearch (default Alt+Space).
     #[serde(deserialize_with = "lenient_enum")]
     pub search_hotkey: SearchHotkey,
@@ -216,6 +224,7 @@ impl Default for Config {
             linked_displays: false,
             autostart: false,
             last_tab: 0,
+            search_enabled: true,
             search_hotkey: SearchHotkey::default(),
             search_position: SearchPosition::default(),
             auto_update_check: true,
@@ -570,5 +579,57 @@ mod update_tests {
             assert_eq!(config.last_update_check, 0, "{raw}");
             assert!(config.autostart);
         }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+    fn load_raw(raw: &str) -> Config {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, raw).unwrap();
+        load(&path).unwrap()
+    }
+    #[test]
+    fn search_enabled_defaults_to_true_for_default_and_old_files() {
+        assert!(Config::default().search_enabled);
+        assert!(load_raw(r#"{"autostart":true}"#).search_enabled);
+    }
+    #[test]
+    fn search_enabled_roundtrips_and_keeps_hotkey_and_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let config = Config {
+            search_enabled: false,
+            search_hotkey: SearchHotkey::WinAltSpace,
+            search_position: SearchPosition::Top,
+            ..Config::default()
+        };
+        save(&path, &config).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""search_enabled": false"#), "{text}");
+        assert_eq!(load(&path).unwrap(), config);
+    }
+    #[test]
+    fn invalid_search_enabled_becomes_true_and_other_values_survive() {
+        for raw in [
+            "\"false\"",
+            "0",
+            "1",
+            "null",
+            "[false]",
+            "{}",
+            "\"x\"",
+            "2.5",
+        ] {
+            let c = load_raw(&format!(
+                r#"{{"autostart":true,"accent":"green","search_enabled":{raw}}}"#
+            ));
+            assert!(c.search_enabled, "{raw}");
+            assert!(c.autostart && c.accent == Accent::Green, "{raw}");
+        }
+        assert!(!load_raw(r#"{"search_enabled":false}"#).search_enabled);
+        assert!(load_raw(r#"{"search_enabled":true}"#).search_enabled);
     }
 }
