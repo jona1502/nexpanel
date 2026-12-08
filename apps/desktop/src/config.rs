@@ -1,4 +1,4 @@
-use crate::hotkey::{Hotkey, MOD_ALT, MOD_CONTROL, MOD_WIN, VK_SPACE};
+use crate::hotkey::{Hotkey, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -109,13 +109,13 @@ impl SearchHotkey {
     }
     pub fn hotkey(self) -> Hotkey {
         let modifiers = match self {
-            Self::AltSpace => MOD_ALT,
-            Self::CtrlAltSpace => MOD_CONTROL | MOD_ALT,
-            Self::WinAltSpace => MOD_WIN | MOD_ALT,
+            Self::AltSpace => Modifiers::ALT,
+            Self::CtrlAltSpace => Modifiers::CTRL | Modifiers::ALT,
+            Self::WinAltSpace => Modifiers::SUPER | Modifiers::ALT,
         };
         Hotkey {
             modifiers,
-            vk: VK_SPACE,
+            key: Key::Space,
         }
     }
 }
