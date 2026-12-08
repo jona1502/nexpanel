@@ -295,6 +295,11 @@ fn xdg_base(
     dir.extend(fallback);
     Ok(dir)
 }
+/// `$XDG_CONFIG_HOME` (fallback `~/.config`), the parent of `nexpanel/` and `autostart/`.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn xdg_config_home(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    xdg_base(xdg, home, &[".config"])
+}
 #[cfg_attr(windows, allow(dead_code))]
 fn xdg_config_path(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
     Ok(xdg_base(xdg, home, &[".config"])?

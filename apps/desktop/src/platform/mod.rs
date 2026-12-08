@@ -132,10 +132,17 @@ pub trait Notifier {
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod stub;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use stub::*;
+// Pure and `std`-only, so its tests also run on the Windows host.
+#[cfg(any(target_os = "linux", test))]
+mod xdg_autostart;
 
 #[cfg(test)]
 mod tests {
