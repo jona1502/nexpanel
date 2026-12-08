@@ -26,4 +26,7 @@ windows-core = "=0.62.2"
 
 [build-dependencies]
 slint-build = "=1.18.1"
+
+# Only the Windows host embeds the manifest (see build.rs).
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
