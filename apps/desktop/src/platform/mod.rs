@@ -85,10 +85,21 @@ pub fn popup_bounds_at(area: Area, anchor: Anchor, scale: f64) -> PopupBounds {
         logical_size: (size.0 as f64 / scale, size.1 as f64 / scale),
     }
 }
-/// Tray icon sizes shipped in `assets/tray-<px>.png`.
-pub const TRAY_ICON_SIZES: [u32; 4] = [16, 20, 24, 32];
+/// Tray icon sizes shipped in `assets/tray-<px>.png`. 48 and 64 px are scaled up from the 32 px
+/// original (there is no larger source yet); they serve high-DPI trays, where a bigger bitmap
+/// beats letting the host stretch a small one.
+pub const TRAY_ICON_SIZES: [u32; 6] = [16, 20, 24, 32, 48, 64];
+/// The embedded `assets/tray-<px>.png`, same order as [`TRAY_ICON_SIZES`].
+pub const TRAY_ICON_PNGS: [(u32, &[u8]); 6] = [
+    (16, include_bytes!("../../assets/tray-16.png")),
+    (20, include_bytes!("../../assets/tray-20.png")),
+    (24, include_bytes!("../../assets/tray-24.png")),
+    (32, include_bytes!("../../assets/tray-32.png")),
+    (48, include_bytes!("../../assets/tray-48.png")),
+    (64, include_bytes!("../../assets/tray-64.png")),
+];
 /// Pick the shipped tray icon size closest to the system small-icon size
-/// (`16 * dpi / 96` px); ties go to the larger icon, above 32 px the largest.
+/// (`16 * dpi / 96` px); ties go to the larger icon, above 64 px the largest.
 pub fn pick_icon_size(dpi: u32) -> u32 {
     pick_icon_px((16 * dpi.max(1) + 48) / 96)
 }
@@ -391,14 +402,40 @@ mod tests {
         assert_eq!(pick_icon_size(144), 24);
         assert_eq!(pick_icon_size(168), 32);
         assert_eq!(pick_icon_size(192), 32);
-        assert_eq!(pick_icon_size(480), 32);
+        assert_eq!(
+            pick_icon_size(240),
+            48,
+            "tie between 32 and 48 goes to the larger"
+        );
+        assert_eq!(pick_icon_size(288), 48);
+        assert_eq!(pick_icon_size(384), 64);
+        assert_eq!(pick_icon_size(480), 64);
         assert_eq!(pick_icon_size(0), 16);
     }
     #[test]
     fn picks_tray_icon_size_for_small_icon_metric() {
-        for (metric, want) in [(16, 16), (20, 20), (24, 24), (32, 32), (40, 32), (48, 32)] {
+        for (metric, want) in [
+            (16, 16),
+            (20, 20),
+            (24, 24),
+            (32, 32),
+            (40, 48),
+            (48, 48),
+            (56, 64),
+            (64, 64),
+            (96, 64),
+        ] {
             assert_eq!(pick_icon_px(metric), want, "SM_CXSMICON {metric}");
         }
         assert_eq!(pick_icon_px(22), 24);
+    }
+    #[test]
+    fn embedded_tray_icons_match_their_sizes() {
+        assert_eq!(TRAY_ICON_PNGS.map(|(px, _)| px), TRAY_ICON_SIZES);
+        for (px, png) in TRAY_ICON_PNGS {
+            let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                .expect("embedded png decodes");
+            assert_eq!((image.width(), image.height()), (px, px), "tray-{px}.png");
+        }
     }
 }

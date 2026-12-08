@@ -151,7 +151,7 @@ fn anchor_from_wparam(wparam: usize) -> (i32, i32) {
 }
 
 use super::{TrayEvent, contains, guarded};
-use crate::platform::Area;
+use crate::platform::{Area, TRAY_ICON_PNGS};
 use std::{cell::Cell, sync::Mutex, time::Instant};
 use windows::{
     Win32::{
@@ -191,13 +191,6 @@ const TRAY_GUID: GUID = GUID::from_u128(0x7f0b5a4e_9c3d_4e21_8a6b_1d2f3c4b5a60);
 #[cfg(not(debug_assertions))]
 const TRAY_GUID: GUID = GUID::from_u128(0x2c91d7a3_41be_4f08_b5e6_9a07d3c8e152);
 const TIP: &str = "NexPanel – Systemsteuerung";
-/// Embedded `assets/tray-<px>.png`, same order as `platform::TRAY_ICON_SIZES`.
-const ICON_PNGS: [(u32, &[u8]); 4] = [
-    (16, include_bytes!("../../assets/tray-16.png")),
-    (20, include_bytes!("../../assets/tray-20.png")),
-    (24, include_bytes!("../../assets/tray-24.png")),
-    (32, include_bytes!("../../assets/tray-32.png")),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Identity {
@@ -689,10 +682,10 @@ fn small_icon_px(hwnd: Option<HWND>) -> u32 {
 
 /// `HICON` from the embedded PNG (straight-alpha BGRA, like winit's window icons).
 fn create_icon(px: u32) -> windows::core::Result<HICON> {
-    let png = ICON_PNGS
+    let png = TRAY_ICON_PNGS
         .iter()
         .find(|(size, _)| *size == px)
-        .map_or(ICON_PNGS[ICON_PNGS.len() - 1].1, |(_, png)| png);
+        .map_or(TRAY_ICON_PNGS[TRAY_ICON_PNGS.len() - 1].1, |(_, png)| png);
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map_err(|e| {
             windows::core::Error::new(
