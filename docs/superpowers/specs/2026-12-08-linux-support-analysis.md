@@ -185,6 +185,33 @@ Schritte:
 Ergebnis Phase 1: App startet unter Linux (X11) mit leerem Tray, ohne Audio/Display/Hotkey, mit
 sinnvollen Fehlertexten. Start der App wird nicht in dieser Phase verlangt.
 
+#### Ergebnis Phase 1 (2026-12-08)
+
+- `x86_64-unknown-linux-gnu` ist lokal installiert (nur `rust-std`, kein Linker). `cargo check` und
+  `cargo clippy --all-targets -- -D warnings` für `-p nexpanel` laufen sauber; Linken und Testlauf
+  für Linux sind lokal nicht möglich und stehen dem CI-Job `desktop-linux` zu.
+- Die Annahme "Crate kompiliert schon" stimmte: keine Kompilierfehler. Nötig waren nur
+  `#[cfg_attr(not(windows), allow(dead_code))]` auf `platform`, `tray`, `services::audio`,
+  `services::display` (pure Logik, deren Aufrufer nur die Windows-Backends sind; in Phase 2 wieder
+  entfernen) und zwei Clippy-Ausnahmen auf den Stubs (`drop(tray)`, `Sampler::default()`).
+- **Lokaler Check unter Windows-Host scheitert an `yeslogic-fontconfig-sys` (Slint/fontique):** das
+  Build-Skript ruft `pkg-config` und bricht mit "pkg-config has not been configured to support
+  cross-compilation" ab. `RUST_FONTCONFIG_DLOPEN=1` hilft nicht (`fontique` erwartet die gelinkten
+  Symbole). Workaround ohne Installation: `PKG_CONFIG_ALLOW_CROSS=1` und `PKG_CONFIG` auf ein
+  Stub-Skript, das nur `-lfontconfig` ausgibt (reicht für `check`/`clippy`, nicht für Linken). In CI
+  entfällt das, dort liefert `libfontconfig1-dev` die echte Konfiguration.
+- `embed-resource` ist jetzt eine Build-Dependency nur auf Windows-Hosts (`cfg(windows)` in
+  `build.rs` meint den Host). Folge: ein Windows-Target von einem Linux-Host aus bekäme kein
+  eingebettetes Manifest. Release-Builds laufen weiter auf Windows.
+- `spikes/ddc` bleibt Workspace-Mitglied; der Linux-Job nutzt `-p nexpanel`, daher kein Ausschluss
+  nötig. `rust-toolchain.toml` führt jetzt auch das Linux-Target (der Windows-Job lädt dadurch
+  zusätzlich `rust-std` für Linux).
+- Pfade: `config::default_path` und `config::default_log_dir` (neu, von `logging::log_dir` genutzt)
+  folgen unter Nicht-Windows XDG (`XDG_CONFIG_HOME`/`XDG_STATE_HOME`, Fallback `HOME`; leere oder
+  relative Werte werden ignoriert). Die reinen Auflösungsfunktionen sind mit Tests auch auf Windows
+  abgedeckt. Die Wahl `cfg(not(windows))` (statt `target_os = "linux"`) vermeidet einen dritten Zweig.
+- Ungeprüft bis zum ersten CI-Lauf: die apt-Paketliste des Linux-Jobs und `cargo test` unter Linux.
+
 ### 3.2 Phase 2: Plattformschicht herausziehen (rein mechanisch)
 
 | # | Commit | Inhalt |
