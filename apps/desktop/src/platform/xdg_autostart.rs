@@ -50,6 +50,7 @@ pub fn desktop_entry(exe: &str) -> io::Result<String> {
          Type=Application\n\
          Name=NexPanel\n\
          Comment=NexPanel im Tray starten\n\
+         Icon=nexpanel\n\
          Exec={}\n\
          Terminal=false\n\
          X-GNOME-Autostart-enabled=true\n",
@@ -182,6 +183,10 @@ mod tests {
         assert!(entry.starts_with("[Desktop Entry]\n"));
         assert!(entry.contains("\nType=Application\n"));
         assert!(entry.contains("\nTerminal=false\n"));
+        assert!(
+            entry.contains("\nIcon=nexpanel\n"),
+            "icon of the installed hicolor theme"
+        );
         assert!(entry_active(&entry, EXE));
         assert!(entry_active(&entry.replace('\n', "\r\n"), EXE));
         assert!(!entry_active(&entry, "/opt/old/nexpanel"));
