@@ -413,6 +413,12 @@ impl SearchController {
             self.state.show(&self.win, accent, animations, position);
         }
     }
+
+    /// Closes the window if it is open and drops answers still in flight (NexSearch switched
+    /// off). Harmless while hidden.
+    pub fn close(&self) {
+        self.state.hide(&self.win);
+    }
 }
 
 #[cfg(test)]

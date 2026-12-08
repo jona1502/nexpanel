@@ -305,11 +305,12 @@ export component MainWindow inherits Window {
  CheckBox{text:"Mit Windows starten (im Tray)";checked:root.autostart;enabled:root.settings-ready;toggled=>{root.autostart=self.checked;root.save-settings();}}
  }}
  Card{VerticalLayout{padding:14px;spacing:12px;
+ CheckBox{text:"NexSearch aktivieren";checked<=>root.search-enabled;enabled:root.settings-ready;toggled=>{root.dropdown-open=false;root.save-settings();}}
  Hint{text:"NEXSEARCH-HOTKEY";}
- Dropdown{model:root.hotkey-names;current-index:root.hotkey-index;open:root.dropdown-open&&root.dropdown-kind==1;enabled:root.settings-ready;toggled(x,y,w)=>{root.dd-x=x;root.dd-y=y;root.dd-w=w;root.dd-scroll0=root.scroll-y;root.dropdown-kind=1;root.dropdown-open=!root.dropdown-open;}}
- if root.hotkey-status!="": Hint{text:root.hotkey-status;color:root.hotkey-warning?#ffbc91:#979eaf;}
+ Dropdown{model:root.hotkey-names;current-index:root.hotkey-index;open:root.dropdown-open&&root.dropdown-kind==1;enabled:root.settings-ready&&root.search-enabled;toggled(x,y,w)=>{root.dd-x=x;root.dd-y=y;root.dd-w=w;root.dd-scroll0=root.scroll-y;root.dropdown-kind=1;root.dropdown-open=!root.dropdown-open;}}
+ if root.hotkey-status!=""&&root.search-enabled: Hint{text:root.hotkey-status;color:root.hotkey-warning?#ffbc91:#979eaf;}
  Hint{text:"SUCHFENSTER-POSITION";}
- Dropdown{model:root.position-names;current-index:root.position-index;open:root.dropdown-open&&root.dropdown-kind==2;enabled:root.settings-ready;toggled(x,y,w)=>{root.dd-x=x;root.dd-y=y;root.dd-w=w;root.dd-scroll0=root.scroll-y;root.dropdown-kind=2;root.dropdown-open=!root.dropdown-open;}}
+ Dropdown{model:root.position-names;current-index:root.position-index;open:root.dropdown-open&&root.dropdown-kind==2;enabled:root.settings-ready&&root.search-enabled;toggled(x,y,w)=>{root.dd-x=x;root.dd-y=y;root.dd-w=w;root.dd-scroll0=root.scroll-y;root.dropdown-kind=2;root.dropdown-open=!root.dropdown-open;}}
  }}
  Card{VerticalLayout{padding:14px;spacing:10px;
  Hint{text:@tr("UPDATES");}
