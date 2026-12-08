@@ -1,6 +1,7 @@
-//! Linux backend of the platform layer: XDG autostart. Window placement, tray notifications
-//! and the like are still no-ops here until their phases land.
-use super::{Autostart, Notifier, SingleInstance, xdg_autostart};
+//! Linux backend of the platform layer: XDG autostart and the single-instance guard. Window
+//! placement, tray notifications and the like are still no-ops here until their phases land.
+pub use super::linux_instance::Instance;
+use super::{Autostart, Notifier, xdg_autostart};
 use std::{io, path::PathBuf};
 
 pub fn hide_from_alt_tab(_: &slint::Window) {}
@@ -49,17 +50,6 @@ impl Autostart for SystemAutostart {
     }
     fn restore(saved: Self::Saved) -> io::Result<()> {
         xdg_autostart::restore_at(&autostart_path()?, saved)
-    }
-}
-
-/// No single-instance guard yet: every start is the first one.
-pub struct Instance;
-impl SingleInstance for Instance {
-    fn acquire(_: bool) -> Result<Option<Self>, Box<dyn std::error::Error>> {
-        Ok(Some(Self))
-    }
-    fn open_requested(&self) -> bool {
-        false
     }
 }
 

@@ -300,6 +300,12 @@ fn xdg_base(
 pub fn xdg_config_home(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
     xdg_base(xdg, home, &[".config"])
 }
+/// `$XDG_RUNTIME_DIR` if it is an absolute path. The spec has no fallback for it; callers
+/// that need one must create a private directory themselves.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn xdg_runtime_dir(xdg: Option<OsString>) -> Option<PathBuf> {
+    xdg.map(PathBuf::from).filter(|path| path.is_absolute())
+}
 #[cfg_attr(windows, allow(dead_code))]
 fn xdg_config_path(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
     Ok(xdg_base(xdg, home, &[".config"])?
@@ -688,6 +694,15 @@ mod update_tests {
                 .join("nexpanel")
                 .join("logs")
         );
+    }
+
+    #[test]
+    fn xdg_runtime_dir_needs_an_absolute_path() {
+        let dir = abs(&["run"]);
+        assert_eq!(xdg_runtime_dir(Some(dir.clone().into())), Some(dir));
+        for value in [None, Some(OsString::new()), Some("relative/run".into())] {
+            assert_eq!(xdg_runtime_dir(value), None);
+        }
     }
 
     #[test]

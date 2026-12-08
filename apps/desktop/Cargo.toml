@@ -24,6 +24,11 @@ windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security
 # Needed by the `#[implement]` macro (COM callbacks); same version as `windows`.
 windows-core = "=0.62.2"
 
+# `clock_gettime(CLOCK_BOOTTIME)` (suspend-safe clock) and `getuid` (private runtime-dir fallback);
+# `std` has neither. Already in the lockfile through the windowing stack.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 slint-build = "=1.18.1"
 

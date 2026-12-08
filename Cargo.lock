@@ -2584,6 +2584,7 @@ version = "0.2.2"
 dependencies = [
  "embed-resource",
  "image",
+ "libc",
  "log",
  "miniz_oxide 0.8.9",
  "serde",
