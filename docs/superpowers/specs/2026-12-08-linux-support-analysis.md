@@ -256,6 +256,23 @@ Phase 8-9 etwa 1-2 Wochen. Das MVP (Tray, Panel, Audio, Backlight, NexSearch auf
 | 11 | **Sprache der UI** | Weiter deutsch; Linux-spezifische Begriffe ("Anmeldung" statt "Windows") per Rust-Property. Mehrsprachigkeit separat |
 | 12 | **Updater später?** | Nur wenn Tarball-Distribution bleibt. Bei `.deb`/Repo übernimmt der Paketmanager; dann Updater-UI unter Linux dauerhaft ausblenden |
 
+## 4a. Entscheidungen (2026-12-08)
+
+Der Nutzer hat am 2026-12-08 alle Empfehlungen aus Abschnitt 4 übernommen. Verbindlich:
+
+| # | Entscheidung |
+|---|---|
+| 1 | v1 zuerst X11 und XWayland (unter Wayland-Sitzungen XWayland erzwingen). Natives Wayland später (Phase 8). |
+| 2 | Ziel: Ubuntu 24.04 LTS (GNOME mit AppIndicator-Extension) und KDE Plasma 6. |
+| 3 | Packaging v1: `.tar.gz` (mit `install.sh`) und `.deb`. Kein Flatpak, kein AppImage zuerst. |
+| 4 | In v1 weggelassen: Auto-Updater, GPU/VRAM-Anzeige, DDC/CI externer Monitore (nur Backlight), Wayland-Hotkey, Display-Hotplug. |
+| 5 | Audio über `libpulse-binding` (PulseAudio und PipeWire-Pulse). |
+| 6 | Tray über `ksni` (StatusNotifierItem), nicht `tray-icon`. |
+| 7 | Hotkey-Standard unter Linux nicht `Alt+Leertaste` (Fenstermenü in GNOME/KDE); `Super+Leertaste` oder `Strg+Leertaste`. |
+| 8 | Ein Crate mit `platform/`-Modulen und `cfg(target_os = "linux")` (Abschnitt 2.2), kein Aufspalten in Workspace-Crates. |
+| 9 | Linux-CI-Job ab Phase 1 verpflichtend (check, clippy `-D warnings`, test); `fmt` bleibt im Windows-Job. |
+| 10-12 | Wie in Abschnitt 4 empfohlen: gleiches `settings.json`-Schema mit XDG-Ablageort, UI weiter deutsch, Updater unter Linux in v1 aus. |
+
 ## 5. Risiken
 
 - **Tray auf GNOME ohne Extension:** App läuft, aber unsichtbar bedienbar nur per Hotkey. Mindestens ein Hinweis, besser ein Fallback (Fenster beim Start zeigen, wenn kein SNI-Watcher auf dem Bus steht).
