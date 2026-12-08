@@ -115,6 +115,12 @@ pub struct UiStrings {
     pub super_key: &'static str,
     /// UI font; empty selects the system's default font.
     pub font_family: &'static str,
+    /// Subtitle of the NexSearch autostart command.
+    pub autostart_command: &'static str,
+    /// Extra (lowercase) search words of the NexSearch autostart command.
+    pub autostart_aliases: &'static [&'static str],
+    /// What may own a hotkey, for the "already taken" hint of the settings tab.
+    pub hotkey_owner: &'static str,
 }
 impl UiStrings {
     pub const WINDOWS: Self = Self {
@@ -123,6 +129,9 @@ impl UiStrings {
         brightness_hint: "Ohne DDC/CI oder interne Windows-Helligkeit bleibt ein Display sichtbar, aber nicht regelbar.",
         super_key: "Win",
         font_family: "Segoe UI",
+        autostart_command: "Toggle start with Windows",
+        autostart_aliases: &["start with windows", "windows-start"],
+        hotkey_owner: "anderes Programm oder Systemfunktion, z. B. PowerToys Run",
     };
     /// Segoe UI is not installed on Linux; the system font avoids a fallback lookup per run.
     pub const LINUX: Self = Self {
@@ -131,6 +140,9 @@ impl UiStrings {
         brightness_hint: "Ohne DDC/CI oder internes Backlight bleibt ein Display sichtbar, aber nicht regelbar.",
         super_key: "Super",
         font_family: "",
+        autostart_command: "Toggle start at login",
+        autostart_aliases: &["start at login", "login-start"],
+        hotkey_owner: "anderes Programm oder Tastenkürzel des Desktops",
     };
     /// Neutral wording for systems without a backend.
     pub const GENERIC: Self = Self {
@@ -139,6 +151,9 @@ impl UiStrings {
         brightness_hint: "Ohne Helligkeitssteuerung bleibt ein Display sichtbar, aber nicht regelbar.",
         super_key: "Super",
         font_family: "",
+        autostart_command: "Toggle start at login",
+        autostart_aliases: &["start at login", "login-start"],
+        hotkey_owner: "anderes Programm oder Tastenkürzel des Desktops",
     };
 }
 /// The strings of the system the app was built for.
@@ -205,10 +220,22 @@ mod tests {
     fn ui_strings_differ_per_system_and_name_no_foreign_system() {
         assert_ne!(UiStrings::WINDOWS, UiStrings::LINUX);
         for strings in [UiStrings::LINUX, UiStrings::GENERIC] {
-            for text in [strings.autostart, strings.os_name, strings.brightness_hint] {
+            for text in [
+                strings.autostart,
+                strings.os_name,
+                strings.brightness_hint,
+                strings.autostart_command,
+                strings.hotkey_owner,
+            ] {
                 assert!(!text.is_empty());
                 assert!(!text.contains("Windows"), "{text}");
             }
+            assert!(
+                strings
+                    .autostart_aliases
+                    .iter()
+                    .all(|a| !a.contains("windows"))
+            );
             assert_eq!(strings.super_key, "Super");
             assert_eq!(strings.font_family, "", "system font instead of Segoe UI");
         }

@@ -85,14 +85,26 @@ impl Hotkey {
 pub enum HotkeyError {
     /// Another program (or the system) already owns the combination.
     Conflict,
+    /// The system offers no way to register a hotkey (no X server on Linux, e.g. a Wayland
+    /// session without XWayland).
+    Unavailable,
     /// Any other backend error code (a Win32 error code on Windows).
     Other(u32),
 }
 
+/// Error number the platform reports for a taken combination; only Windows has one.
+#[cfg(windows)]
+const CONFLICT_CODE: &str = " (Fehler 1409)";
+#[cfg(not(windows))]
+const CONFLICT_CODE: &str = "";
+/// Shown when no hotkey service is reachable (`HotkeyError::Unavailable`).
+const UNAVAILABLE: &str = "kein X11-Server erreichbar (unter Wayland wird XWayland benötigt)";
+
 impl std::fmt::Display for HotkeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Conflict => write!(f, "Tastenkombination ist bereits belegt (Fehler 1409)"),
+            Self::Conflict => write!(f, "Tastenkombination ist bereits belegt{CONFLICT_CODE}"),
+            Self::Unavailable => write!(f, "{UNAVAILABLE}"),
             Self::Other(code) => write!(f, "Registrierung fehlgeschlagen (Fehler {code})"),
         }
     }
@@ -111,13 +123,15 @@ pub enum HotkeyStatus {
     Active,
     /// Combination already taken by someone else.
     Conflict,
+    /// No hotkey service on this system (`HotkeyError::Unavailable`).
+    Unavailable,
     Failed(u32),
 }
 
 impl HotkeyStatus {
     /// True if the user should be told that the hotkey does not work.
     pub fn is_problem(&self) -> bool {
-        matches!(self, Self::Conflict | Self::Failed(_))
+        matches!(self, Self::Conflict | Self::Unavailable | Self::Failed(_))
     }
 
     /// Hint for the settings tab; empty while nothing is worth saying.
@@ -137,8 +151,10 @@ impl HotkeyStatus {
             Self::Inactive => String::new(),
             Self::Active => format!("Globale Suche: {name}"),
             Self::Conflict => format!(
-                "{name} ist bereits belegt (anderes Programm oder Systemfunktion, z. B. PowerToys Run). {tail}"
+                "{name} ist bereits belegt ({}). {tail}",
+                crate::platform::UI.hotkey_owner
             ),
+            Self::Unavailable => format!("{name} ist nicht verfügbar: {UNAVAILABLE}. {tail}"),
             Self::Failed(code) => {
                 format!("{name} konnte nicht registriert werden (Fehler {code}). {tail}")
             }
@@ -150,6 +166,7 @@ impl From<HotkeyError> for HotkeyStatus {
     fn from(error: HotkeyError) -> Self {
         match error {
             HotkeyError::Conflict => Self::Conflict,
+            HotkeyError::Unavailable => Self::Unavailable,
             HotkeyError::Other(code) => Self::Failed(code),
         }
     }
@@ -254,10 +271,17 @@ impl<B: HotkeyBackend> HotkeyManager<B> {
             }
             Err(HotkeyError::Conflict) => {
                 log::warn!(
-                    "Hotkey {} ist bereits belegt (Fehler 1409), globale Suche nur ohne Hotkey",
+                    "Hotkey {} ist bereits belegt{CONFLICT_CODE}, globale Suche nur ohne Hotkey",
                     self.hotkey.label()
                 );
                 HotkeyStatus::Conflict
+            }
+            Err(HotkeyError::Unavailable) => {
+                log::warn!(
+                    "Hotkey {} nicht registrierbar: {UNAVAILABLE}",
+                    self.hotkey.label()
+                );
+                HotkeyStatus::Unavailable
             }
             Err(HotkeyError::Other(code)) => {
                 log::error!(
@@ -566,8 +590,28 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_backend_is_a_problem_with_its_own_message() {
+        let (mock, calls) = Mock::new(vec![Err(HotkeyError::Unavailable)]);
+        let mut manager = HotkeyManager::new(mock, Hotkey::ALT_SPACE);
+        assert_eq!(manager.register(), HotkeyStatus::Unavailable);
+        assert!(manager.status().is_problem());
+        assert_eq!(
+            HotkeyStatus::from(HotkeyError::Unavailable),
+            HotkeyStatus::Unavailable
+        );
+        let message = manager.message();
+        assert!(message.contains("X11"), "{message}");
+        assert!(message.contains("nicht erreichbar"), "{message}");
+        manager.unregister();
+        drop(manager);
+        assert_eq!(calls.borrow().unregistered, 0, "nothing was registered");
+    }
+
+    #[test]
     fn error_display_mentions_code() {
+        #[cfg(windows)]
         assert!(HotkeyError::Conflict.to_string().contains("1409"));
+        assert!(HotkeyError::Unavailable.to_string().contains("X11"));
         assert!(HotkeyError::Other(7).to_string().contains('7'));
     }
 }
