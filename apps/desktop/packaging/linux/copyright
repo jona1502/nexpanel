@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: NexPanel
+Source: https://github.com/jona1502/nexpanel
+
+Files: *
+Copyright: 2026 NexPanel contributors
+License: unspecified
+ The license of NexPanel itself has not been chosen yet (see docs/licensing.md in the source
+ repository). Until it is, no right of use or redistribution is granted to third parties.
+
+Files: /usr/share/doc/nexpanel/THIRD-PARTY-NOTICES.md
+Copyright: the respective authors of the listed Rust crates
+License: see-file
+ THIRD-PARTY-NOTICES.md lists the third-party crates linked into the program with their licenses
+ and license texts. Slint is used under the Slint Royalty-free License 2.0.

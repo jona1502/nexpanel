@@ -85,8 +85,9 @@ pub fn popup_bounds_at(area: Area, anchor: Anchor, scale: f64) -> PopupBounds {
         logical_size: (size.0 as f64 / scale, size.1 as f64 / scale),
     }
 }
-/// Tray icon sizes shipped in `assets/tray-<px>.png`. 48 and 64 px are scaled up from the 32 px
-/// original (there is no larger source yet); they serve high-DPI trays, where a bigger bitmap
+/// Tray icon sizes shipped in `assets/tray-<px>.png`. 48 and 64 px were first scaled up from the 32 px
+/// original; now they are rendered from the vector source (`packaging/linux/icons/hicolor/scalable`,
+/// `scripts/gen-linux-icons.py --tray`). They serve high-DPI trays, where a bigger bitmap
 /// beats letting the host stretch a small one.
 pub const TRAY_ICON_SIZES: [u32; 6] = [16, 20, 24, 32, 48, 64];
 /// The embedded `assets/tray-<px>.png`, same order as [`TRAY_ICON_SIZES`].
@@ -134,6 +135,8 @@ pub struct UiStrings {
     pub autostart_aliases: &'static [&'static str],
     /// What may own a hotkey, for the "already taken" hint of the settings tab.
     pub hotkey_owner: &'static str,
+    /// The in-app updater exists on this system (settings card and background worker).
+    pub updater: bool,
 }
 impl UiStrings {
     pub const WINDOWS: Self = Self {
@@ -146,6 +149,7 @@ impl UiStrings {
         autostart_command: "Toggle start with Windows",
         autostart_aliases: &["start with windows", "windows-start"],
         hotkey_owner: "anderes Programm oder Systemfunktion, z. B. PowerToys Run",
+        updater: true,
     };
     /// Segoe UI is not installed on Linux; the system font avoids a fallback lookup per run.
     pub const LINUX: Self = Self {
@@ -158,6 +162,7 @@ impl UiStrings {
         autostart_command: "Toggle start at login",
         autostart_aliases: &["start at login", "login-start"],
         hotkey_owner: "anderes Programm oder Tastenkürzel des Desktops",
+        updater: false,
     };
     /// Neutral wording for systems without a backend.
     pub const GENERIC: Self = Self {
@@ -170,6 +175,7 @@ impl UiStrings {
         autostart_command: "Toggle start at login",
         autostart_aliases: &["start at login", "login-start"],
         hotkey_owner: "anderes Programm oder Tastenkürzel des Desktops",
+        updater: false,
     };
 }
 /// The strings of the system the app was built for.
@@ -281,6 +287,28 @@ mod tests {
             assert_eq!(strings.font_family, "", "system font instead of Segoe UI");
         }
         assert_eq!(UI.super_key, if cfg!(windows) { "Win" } else { "Super" });
+    }
+
+    #[test]
+    fn only_windows_ships_an_in_app_updater() {
+        assert_eq!(
+            [
+                UiStrings::WINDOWS.updater,
+                UiStrings::LINUX.updater,
+                UiStrings::GENERIC.updater
+            ],
+            [true, false, false]
+        );
+        assert_eq!(UI.updater, cfg!(windows));
+    }
+
+    #[test]
+    fn slint_shows_the_updater_card_by_default() {
+        let ui: String = include_str!("../../ui/platform.slint")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(ui.contains("updater-available: true;"));
     }
 
     #[test]
