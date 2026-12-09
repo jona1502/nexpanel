@@ -69,7 +69,7 @@ revision = "1"
 # `$auto` is what dpkg-shlibdeps finds linked into the binary (libc6, libfontconfig1, ...). The
 # libraries below are loaded at run time (dlopen) by the windowing stack or the audio client, so
 # shlibdeps cannot see them. EXTEND THIS LIST WHEN A RUNTIME LIBRARY IS ADDED:
-#   libpulse0           Phase 6 (audio, libpulse-binding): expected, not yet linked on this branch.
+#   libpulse0           Phase 6 (audio, libpulse-binding): linked since Phase 6 (so `$auto` also lists it), kept here explicitly.
 #   libxkbcommon*, libx11-6, libx11-xcb1, libxcb1, libxcursor1: winit/X11 (dlopen).
 # Phase 7 (backlight) writes through logind D-Bus and needs no library; an i2c/udev rule for DDC/CI
 # would be a maintainer script or an extra asset (see docs/superpowers/specs/linux-phase9-results.md).
