@@ -194,6 +194,21 @@ pub fn force_x11(display: Option<&std::ffi::OsStr>) -> bool {
     display.is_some_and(|value| !value.is_empty())
 }
 
+/// Effective autostart as the system will handle it at the next logon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartState {
+    /// No entry for this exe (missing, empty or pointing elsewhere).
+    Off,
+    On,
+    /// Our entry exists, but the user disabled it in Task Manager.
+    DisabledInTaskManager,
+}
+impl AutostartState {
+    pub fn is_on(self) -> bool {
+        self == Self::On
+    }
+}
+
 /// Autostart entry of the current user. `Saved` is whatever the backend needs to put the entry
 /// back exactly as it was (the raw Run value on Windows), so a failed settings save can be
 /// rolled back.
@@ -201,6 +216,18 @@ pub trait Autostart {
     type Saved;
     /// True if the entry exists, points at the running executable and is not switched off.
     fn read() -> std::io::Result<bool>;
+    /// Like [`Autostart::read`], but tells apart an entry that the user switched off in the
+    /// system's startup manager (Windows Task Manager). Backends without such a state keep the
+    /// default.
+    fn state() -> std::io::Result<AutostartState> {
+        Self::read().map(|on| {
+            if on {
+                AutostartState::On
+            } else {
+                AutostartState::Off
+            }
+        })
+    }
     fn write(enabled: bool) -> std::io::Result<()>;
     /// Current raw state, taken before `write` for a later `restore`.
     fn saved() -> std::io::Result<Self::Saved>;

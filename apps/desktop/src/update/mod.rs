@@ -7,12 +7,12 @@ pub mod machine;
 pub mod net;
 pub mod release;
 pub mod schedule;
+pub mod setup;
 pub mod sha256;
 pub mod version;
 #[cfg(windows)]
 pub mod winhttp;
 pub mod worker;
-pub mod zip;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 

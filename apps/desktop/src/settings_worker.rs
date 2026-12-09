@@ -1,6 +1,6 @@
 use crate::{
     config::{self, Config},
-    platform::{Autostart, SystemAutostart},
+    platform::{Autostart, AutostartState, SystemAutostart},
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 pub enum Command {
@@ -12,6 +12,8 @@ pub struct Snapshot {
     pub config: Config,
     pub error: String,
     pub blocked: bool,
+    /// Shown below the autostart toggle; empty when there is nothing to explain.
+    pub autostart_hint: String,
 }
 /// Counts commands sent to the worker that have not been answered by a snapshot yet, so the
 /// UI can ignore snapshots that are already outdated.
@@ -56,8 +58,12 @@ fn spawn_with_path(
         let mut blocked = loaded.is_err();
         let mut error=loaded.as_ref().err().map(|e|format!("Einstellungen nicht geladen: {e}. Datei bleibt erhalten. Zum Ersetzen zurücksetzen.")).unwrap_or_default();
         let mut current = loaded.unwrap_or_default();
-        match SystemAutostart::read() {
-            Ok(v) => current.autostart = v,
+        let mut hint = "";
+        match SystemAutostart::state() {
+            Ok(state) => {
+                current.autostart = state.is_on();
+                hint = autostart_hint(state);
+            }
             Err(e) => {
                 error.push_str(&format!(" Autostart nicht lesbar: {e}"));
             }
@@ -71,6 +77,7 @@ fn spawn_with_path(
             config: current.clone(),
             error,
             blocked,
+            autostart_hint: hint.into(),
         });
         let mut last_failure = None;
         while let Ok(cmd) = rx.recv() {
@@ -89,6 +96,7 @@ fn spawn_with_path(
                     error: "Speichern gesperrt: beschädigte Datei erst ausdrücklich zurücksetzen."
                         .into(),
                     blocked,
+                    autostart_hint: hint.into(),
                 });
                 continue;
             }
@@ -96,6 +104,7 @@ fn spawn_with_path(
                 next.autostart = current.autostart;
             }
             let changed = next.autostart != current.autostart;
+            let mut next_hint = hint;
             let result = (|| {
                 let previous = if changed {
                     Some(SystemAutostart::saved()?)
@@ -104,6 +113,11 @@ fn spawn_with_path(
                 };
                 if changed {
                     SystemAutostart::write(next.autostart)?;
+                    let state = SystemAutostart::state();
+                    if let Ok(state) = &state {
+                        next_hint = autostart_hint(*state);
+                    }
+                    next.autostart = applied_autostart(next.autostart, state);
                 }
                 let p = path
                     .as_ref()
@@ -126,6 +140,7 @@ fn spawn_with_path(
             let error = match result {
                 Ok(()) => {
                     current = next;
+                    hint = next_hint;
                     blocked = false;
                     String::new()
                 }
@@ -143,6 +158,7 @@ fn spawn_with_path(
                 config: current.clone(),
                 error,
                 blocked,
+                autostart_hint: hint.into(),
             });
         }
         last_failure.map_or(Ok(()), Err)
@@ -150,6 +166,20 @@ fn spawn_with_path(
     (tx, srx, worker)
 }
 
+/// Autostart value to keep after writing the Run value: what Windows will actually do, so the
+/// toggle matches `Autostart::read` (a Task Manager block keeps it off).
+fn applied_autostart(requested: bool, state: std::io::Result<AutostartState>) -> bool {
+    state.map_or(requested, AutostartState::is_on)
+}
+/// NexPanel never overrides the user's Task Manager choice; it only points to it.
+fn autostart_hint(state: AutostartState) -> &'static str {
+    match state {
+        AutostartState::DisabledInTaskManager => {
+            "Autostart ist im Task-Manager deaktiviert. Dort unter „Autostart-Apps“ wieder aktivieren."
+        }
+        _ => "",
+    }
+}
 fn may_save(blocked: bool, reset: bool) -> bool {
     !blocked || reset
 }
@@ -217,6 +247,24 @@ mod tests {
             b"damaged configuration"
         );
         assert_eq!(config::load(&path).unwrap(), Config::default());
+    }
+    #[test]
+    fn toggle_follows_effective_autostart_after_write() {
+        use AutostartState::*;
+        assert!(applied_autostart(true, Ok(On)));
+        // Task Manager still blocks it: the toggle must not claim it is active.
+        assert!(!applied_autostart(true, Ok(DisabledInTaskManager)));
+        assert!(!applied_autostart(false, Ok(Off)));
+        // Unreadable after a successful write: keep what was requested.
+        assert!(applied_autostart(true, Err(std::io::Error::other("x"))));
+        assert!(!applied_autostart(false, Err(std::io::Error::other("x"))));
+    }
+    #[test]
+    fn hint_only_when_task_manager_blocks_autostart() {
+        use AutostartState::*;
+        assert!(autostart_hint(DisabledInTaskManager).contains("Task-Manager"));
+        assert_eq!(autostart_hint(On), "");
+        assert_eq!(autostart_hint(Off), "");
     }
     #[test]
     fn damaged_config_requires_explicit_reset() {

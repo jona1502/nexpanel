@@ -2,13 +2,15 @@
 //! and reads snapshots; every network and file operation happens here.
 
 use super::{
-    engine::{self, Package, Stage, Transport},
+    engine::{self, SetupPackage, Stage, Transport},
     install,
     machine::{Effect, ErrorKind, Event, Machine, State, UpdateError},
     release::Release,
+    setup,
     version::Version,
 };
 use std::{
+    io,
     path::PathBuf,
     sync::{
         Arc,
@@ -30,9 +32,10 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub state: State,
-    /// This exe is a managed install that can be replaced.
+    /// This exe was installed by the setup and can be updated.
     pub can_install: bool,
-    /// The new version is installed and started; the UI quits the app now.
+    /// The setup of the new version is running; the UI quits the app now so the setup can
+    /// replace the files. The setup starts NexPanel again afterwards.
     pub quit: bool,
 }
 
@@ -56,8 +59,6 @@ impl Snapshot {
     pub fn view(&self) -> View {
         let state = &self.state;
         let error = state.error();
-        // After "installed but not restarted" another install would only repeat itself.
-        let retryable = error.is_none_or(|e| e.kind != ErrorKind::RestartFailed);
         View {
             state: state.code(),
             version: state
@@ -69,42 +70,52 @@ impl Snapshot {
             error_detail: error.map(|e| e.detail.clone()).unwrap_or_default(),
             managed: self.can_install,
             busy: state.is_busy(),
-            can_install: self.can_install
-                && !state.is_busy()
-                && state.installable().is_some()
-                && retryable,
+            can_install: self.can_install && !state.is_busy() && state.installable().is_some(),
         }
     }
 }
 
-/// Everything that touches the installation. The real one works on the install directory,
-/// tests use a mock.
+/// Everything that touches the system. The real one works on the install and temp
+/// directories, tests use a mock.
 pub trait Installer {
-    /// Whether this installation may be replaced (marker present and matching).
+    /// Whether this installation can be updated (installed by the setup, marker matching).
     fn detect(&self) -> Result<(), UpdateError>;
-    /// Removes `.old`/`.new` leftovers of an earlier update.
+    /// Removes leftovers of earlier updates.
     fn cleanup(&self);
-    fn install(&self, package: &Package) -> Result<(), UpdateError>;
-    /// Starts the new exe; it waits for this process to exit.
-    fn restart(&self) -> Result<(), UpdateError>;
+    /// Writes the verified setup to a temp folder and starts it silently. It waits for this
+    /// process to exit, installs and starts NexPanel again.
+    fn launch(&self, setup: &SetupPackage) -> Result<(), UpdateError>;
 }
 
 /// Installer for the running exe.
 pub struct FsInstaller {
     exe: Option<PathBuf>,
+    temp: PathBuf,
 }
 
 impl FsInstaller {
     pub fn new(exe: Option<PathBuf>) -> Self {
-        Self { exe }
+        Self {
+            exe,
+            temp: std::env::temp_dir(),
+        }
     }
 
     fn target(&self) -> Result<install::Target, UpdateError> {
         let exe = self.exe.as_deref().ok_or_else(|| {
             UpdateError::new(ErrorKind::NotInstalled, "Pfad der Anwendung unbekannt")
         })?;
-        Ok(install::detect_target(exe)?)
+        Ok(install::detect_setup_target(exe)?)
     }
+}
+
+fn launch_error(context: &str, error: &io::Error) -> UpdateError {
+    let kind = if error.kind() == io::ErrorKind::PermissionDenied {
+        ErrorKind::NoWritePermission
+    } else {
+        ErrorKind::InstallFailed
+    };
+    UpdateError::new(kind, format!("{context}: {error}"))
 }
 
 impl Installer for FsInstaller {
@@ -113,25 +124,31 @@ impl Installer for FsInstaller {
     }
 
     fn cleanup(&self) {
-        if let Ok(target) = self.target() {
+        // `.old` files of updates made by earlier versions, which replaced files in place.
+        if let Some(exe) = self.exe.as_deref()
+            && let Ok(target) = install::detect_target(exe)
+        {
             let removed = install::cleanup_old(&target.dir);
             if removed > 0 {
                 log::info!("Update: {removed} Reste einer früheren Aktualisierung entfernt");
             }
         }
+        let removed = setup::cleanup(&self.temp, std::time::SystemTime::now());
+        if removed > 0 {
+            log::info!("Update: {removed} alte Setup-Dateien entfernt");
+        }
     }
 
-    fn install(&self, package: &Package) -> Result<(), UpdateError> {
-        Ok(install::apply(&self.target()?, package)?)
-    }
-
-    fn restart(&self) -> Result<(), UpdateError> {
-        install::spawn_new_instance(&self.target()?).map_err(|e| {
-            UpdateError::new(
-                ErrorKind::RestartFailed,
-                format!("neue Version konnte nicht gestartet werden: {e}"),
-            )
-        })
+    fn launch(&self, package: &SetupPackage) -> Result<(), UpdateError> {
+        self.target()?;
+        let staged = setup::stage(&self.temp, &package.name, &package.data)
+            .map_err(|e| launch_error("Setup konnte nicht gespeichert werden", &e))?;
+        log::info!(
+            "Update: starte {} (Protokoll: {})",
+            staged.exe.display(),
+            staged.log.display()
+        );
+        setup::launch(&staged).map_err(|e| launch_error("Setup konnte nicht gestartet werden", &e))
     }
 }
 
@@ -244,7 +261,7 @@ fn fail(machine: &mut Machine, error: UpdateError) {
     machine.handle(Event::Failed(error));
 }
 
-/// Download, verify, install, restart. Returns `true` once the new version was started.
+/// Download, verify, start the setup. Returns `true` once the setup runs and the app must exit.
 fn install_flow(
     machine: &mut Machine,
     release: &Release,
@@ -268,7 +285,7 @@ fn install_flow(
         }
     };
     let mut last_sent = (Instant::now(), 255u8);
-    let package = engine::download_package(transport, current, release, &mut |stage| {
+    let package = engine::download_setup(transport, current, release, &mut |stage| {
         match stage {
             Stage::Downloading { done, total } => {
                 machine.handle(Event::Progress { done, total });
@@ -296,22 +313,15 @@ fn install_flow(
     send(machine, false);
     machine.handle(Event::InstallStarted);
     send(machine, false);
-    if let Err(e) = installer.install(&package) {
+    if let Err(e) = installer.launch(&package) {
         fail(machine, e);
         return false;
     }
     log::info!(
-        "Update: Version {} installiert, starte neu",
+        "Update: Setup für Version {} gestartet, NexPanel beendet sich",
         package.version
     );
-    if machine.handle(Event::Installed) != Effect::Restart {
-        return false;
-    }
-    if let Err(e) = installer.restart() {
-        fail(machine, e);
-        return false;
-    }
-    true
+    machine.handle(Event::Installed) == Effect::Exit
 }
 
 #[cfg(test)]
@@ -319,18 +329,17 @@ mod tests {
     use super::*;
     use crate::update::{
         engine::tests::MockTransport,
-        release::{RELEASES_API_URL, package_name, test_release},
+        release::{RELEASES_API_URL, setup_name, test_release},
         sha256,
-        zip::testutil::{Method, build},
     };
     use std::sync::Mutex;
 
     #[derive(Default)]
     struct MockInstaller {
         managed: bool,
-        fail_install: bool,
-        fail_restart: bool,
+        fail_launch: bool,
         calls: Mutex<Vec<&'static str>>,
+        launched: Mutex<Vec<SetupPackage>>,
     }
 
     impl Installer for &MockInstaller {
@@ -345,19 +354,12 @@ mod tests {
         fn cleanup(&self) {
             self.calls.lock().unwrap().push("cleanup");
         }
-        fn install(&self, _: &Package) -> Result<(), UpdateError> {
-            self.calls.lock().unwrap().push("install");
-            if self.fail_install {
-                Err(UpdateError::new(ErrorKind::NoWritePermission, "denied"))
+        fn launch(&self, setup: &SetupPackage) -> Result<(), UpdateError> {
+            self.calls.lock().unwrap().push("launch");
+            if self.fail_launch {
+                Err(UpdateError::new(ErrorKind::InstallFailed, "spawn"))
             } else {
-                Ok(())
-            }
-        }
-        fn restart(&self) -> Result<(), UpdateError> {
-            self.calls.lock().unwrap().push("restart");
-            if self.fail_restart {
-                Err(UpdateError::new(ErrorKind::RestartFailed, "spawn"))
-            } else {
+                self.launched.lock().unwrap().push(setup.clone());
                 Ok(())
             }
         }
@@ -368,44 +370,41 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|c| **c == "install")
+            .filter(|c| **c == "launch")
             .count()
     }
 
-    fn package_zip(version: &str) -> Vec<u8> {
+    fn setup_exe() -> Vec<u8> {
         let mut exe = b"MZ".to_vec();
         exe.resize(4096, 1);
-        build(&[
-            ("nexpanel.exe", &exe, Method::Deflate),
-            ("VERSION.txt", version.as_bytes(), Method::Stored),
-        ])
+        exe
     }
 
     fn api_body(tag: &str) -> Vec<u8> {
-        let name = package_name(&tag[1..]);
+        let setup = setup_name(&tag[1..]);
         format!(
-            r#"[{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{name}","size":10}},{{"name":"{name}.sha256","size":10}}]}}]"#
+            r#"[{{"tag_name":"{tag}","draft":false,"prerelease":true,"assets":[{{"name":"{setup}","size":10}},{{"name":"{setup}.sha256","size":10}}]}}]"#
         )
         .into_bytes()
     }
 
-    /// Transport that serves a release `tag` whose package says `zip_version`.
-    fn transport(tag: &str, zip_version: &str, tamper: bool) -> MockTransport {
+    /// Transport that serves a release `tag` with its setup.
+    fn transport(tag: &str, tamper: bool) -> MockTransport {
         let release = test_release(tag);
-        let zip = package_zip(zip_version);
-        let hash = format!("{}  {}", sha256::hex_digest(&zip), release.zip.name);
+        let setup = setup_exe();
+        let hash = format!("{}  {}", sha256::hex_digest(&setup), release.setup.name);
         let served = if tamper {
-            let mut z = zip.clone();
-            let mid = z.len() / 2;
-            z[mid] ^= 1;
-            z
+            let mut s = setup.clone();
+            let mid = s.len() / 2;
+            s[mid] ^= 1;
+            s
         } else {
-            zip
+            setup
         };
         MockTransport::default()
             .with(RELEASES_API_URL, Ok(api_body(tag)))
-            .with(&release.sha256.url, Ok(hash.into_bytes()))
-            .with(&release.zip.url, Ok(served))
+            .with(&release.setup_sha256.url, Ok(hash.into_bytes()))
+            .with(&release.setup.url, Ok(served))
     }
 
     /// Runs the worker over `commands` and returns the snapshots it produced.
@@ -440,7 +439,7 @@ mod tests {
             managed: true,
             ..Default::default()
         };
-        let t = transport("v0.2.0", "0.2.0", false);
+        let t = transport("v0.2.0", false);
         let snaps = drive(&[Command::Check], t, &installer);
         // Idle, Checking, Available
         assert_eq!(codes(&snaps), [0, 1, 3]);
@@ -455,7 +454,7 @@ mod tests {
             managed: true,
             ..Default::default()
         };
-        let t = transport("v0.1.0", "0.1.0", false);
+        let t = transport("v0.1.0", false);
         assert_eq!(codes(&drive(&[Command::Check], t, &installer)), [0, 1, 2]);
         let offline = MockTransport::default();
         let snaps = drive(&[Command::Check], offline, &installer);
@@ -464,26 +463,25 @@ mod tests {
     }
 
     #[test]
-    fn click_runs_download_verify_install_restart_once() {
+    fn click_runs_download_verify_launch_once() {
         let installer = MockInstaller {
             managed: true,
             ..Default::default()
         };
-        let t = transport("v0.2.0", "0.2.0", false);
+        let t = transport("v0.2.0", false);
         let snaps = drive(&[Command::Check, Command::Install], t, &installer);
         let last = snaps.last().unwrap();
-        assert!(last.quit, "app must quit after the new version started");
+        assert!(last.quit, "app must quit once the setup runs");
         assert_eq!(last.state.code(), 7);
         let states = codes(&snaps);
         for expected in [4, 5, 6, 7] {
             assert!(states.contains(&expected), "{states:?}");
         }
-        let calls = installer.calls.lock().unwrap();
-        assert_eq!(calls.iter().filter(|c| **c == "install").count(), 1);
-        assert_eq!(calls.iter().filter(|c| **c == "restart").count(), 1);
-        assert!(
-            calls.iter().position(|c| *c == "install") < calls.iter().position(|c| *c == "restart")
-        );
+        assert_eq!(installs(&installer), 1);
+        let launched = installer.launched.lock().unwrap();
+        assert_eq!(launched[0].name, "nexpanel-0.2.0-windows-x64-setup.exe");
+        assert_eq!(launched[0].data, setup_exe());
+        assert!(snaps[..snaps.len() - 1].iter().all(|s| !s.quit));
     }
 
     #[test]
@@ -492,7 +490,7 @@ mod tests {
             managed: true,
             ..Default::default()
         };
-        let t = transport("v0.2.0", "0.2.0", false);
+        let t = transport("v0.2.0", false);
         let snaps = drive(&[Command::Install], t, &installer);
         assert_eq!(codes(&snaps), [0]);
         assert_eq!(installs(&installer), 0);
@@ -504,7 +502,7 @@ mod tests {
             managed: true,
             ..Default::default()
         };
-        let t = transport("v0.2.0", "0.2.0", true);
+        let t = transport("v0.2.0", true);
         let snaps = drive(&[Command::Check, Command::Install], t, &installer);
         let last = snaps.last().unwrap();
         assert_eq!(last.state.error().unwrap().kind, ErrorKind::HashMismatch);
@@ -513,16 +511,23 @@ mod tests {
     }
 
     #[test]
-    fn wrong_version_inside_package_is_never_installed() {
+    fn checksum_of_another_file_is_never_installed() {
         let installer = MockInstaller {
             managed: true,
             ..Default::default()
         };
-        let t = transport("v0.2.0", "0.1.0", false);
+        let release = test_release("v0.2.0");
+        // Valid hash of the setup, but listed for the zip.
+        let line = format!(
+            "{}  {}",
+            sha256::hex_digest(&setup_exe()),
+            "nexpanel-0.2.0-windows-x64.zip"
+        );
+        let t = transport("v0.2.0", false).with(&release.setup_sha256.url, Ok(line.into_bytes()));
         let snaps = drive(&[Command::Check, Command::Install], t, &installer);
         assert_eq!(
             snaps.last().unwrap().state.error().unwrap().kind,
-            ErrorKind::VersionMismatch
+            ErrorKind::HashMismatch
         );
         assert_eq!(installs(&installer), 0);
     }
@@ -533,7 +538,7 @@ mod tests {
             managed: false,
             ..Default::default()
         };
-        let t = transport("v0.2.0", "0.2.0", false);
+        let t = transport("v0.2.0", false);
         let snaps = drive(&[Command::Check, Command::Install], t, &installer);
         assert!(!snaps[0].can_install);
         assert_eq!(
@@ -544,42 +549,29 @@ mod tests {
     }
 
     #[test]
-    fn install_and_restart_failures_are_reported() {
+    fn launch_failure_is_reported_and_retryable() {
         let installer = MockInstaller {
             managed: true,
-            fail_install: true,
+            fail_launch: true,
             ..Default::default()
         };
         let snaps = drive(
             &[Command::Check, Command::Install],
-            transport("v0.2.0", "0.2.0", false),
+            transport("v0.2.0", false),
             &installer,
         );
-        assert_eq!(
-            snaps.last().unwrap().state.error().unwrap().kind,
-            ErrorKind::NoWritePermission
-        );
-        assert!(!snaps.last().unwrap().quit);
-        assert!(!installer.calls.lock().unwrap().contains(&"restart"));
+        let last = snaps.last().unwrap();
+        assert_eq!(last.state.error().unwrap().kind, ErrorKind::InstallFailed);
+        assert!(!last.quit, "no quit when the setup did not start");
+        assert!(last.view().can_install);
+    }
 
-        let installer = MockInstaller {
-            managed: true,
-            fail_restart: true,
-            ..Default::default()
-        };
-        let snaps = drive(
-            &[Command::Check, Command::Install],
-            transport("v0.2.0", "0.2.0", false),
-            &installer,
-        );
-        assert_eq!(
-            snaps.last().unwrap().state.error().unwrap().kind,
-            ErrorKind::RestartFailed
-        );
-        assert!(
-            !snaps.last().unwrap().quit,
-            "no quit when the new version did not start"
-        );
+    #[test]
+    fn launch_errors_map_to_ui_kinds() {
+        let denied = launch_error("x", &io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(denied.kind, ErrorKind::NoWritePermission);
+        let other = launch_error("x", &io::Error::other("spawn"));
+        assert_eq!(other.kind, ErrorKind::InstallFailed);
     }
 
     #[test]
@@ -588,7 +580,7 @@ mod tests {
             managed: true,
             ..Default::default()
         };
-        drive(&[], transport("v0.1.0", "0.1.0", false), &installer);
+        drive(&[], transport("v0.1.0", false), &installer);
         assert_eq!(installer.calls.lock().unwrap()[0], "cleanup");
     }
 
@@ -610,7 +602,7 @@ mod tests {
             &cancel,
             &Version::parse("0.1.0").unwrap(),
             true,
-            || Ok(Box::new(transport("v0.2.0", "0.2.0", false)) as Box<dyn Transport>),
+            || Ok(Box::new(transport("v0.2.0", false)) as Box<dyn Transport>),
             &&installer,
         );
         drop(out);
@@ -655,7 +647,7 @@ mod view_tests {
     }
 
     #[test]
-    fn failed_install_can_be_retried_but_failed_restart_cannot() {
+    fn failed_install_can_be_retried() {
         let r = test_release("v0.2.0");
         let failed = |kind| State::Error {
             error: UpdateError::new(kind, "detail"),
@@ -668,7 +660,7 @@ mod view_tests {
                 && v.error_detail == "detail"
         );
         assert!(
-            !snap(failed(ErrorKind::RestartFailed), true)
+            snap(failed(ErrorKind::InstallFailed), true)
                 .view()
                 .can_install
         );

@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "nexpanel"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "embed-resource",
@@ -2654,7 +2654,6 @@ dependencies = [
  "libc",
  "libpulse-binding",
  "log",
- "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "slint",

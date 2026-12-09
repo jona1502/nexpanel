@@ -21,8 +21,8 @@ pub enum ErrorKind {
     /// The running exe is not a managed install (no install marker), e.g. a dev build.
     NotInstalled,
     NoWritePermission,
+    /// The setup could not be started.
     InstallFailed,
-    RestartFailed,
     Other,
 }
 
@@ -39,7 +39,7 @@ impl ErrorKind {
             Self::NotInstalled => 7,
             Self::NoWritePermission => 8,
             Self::InstallFailed => 9,
-            Self::RestartFailed => 10,
+            // 10 was RestartFailed of the in-place updater; keep it unused.
             Self::Other => 0,
         }
     }
@@ -113,7 +113,8 @@ pub enum Effect {
     StartCheck,
     StartDownload(Release),
     StartInstall(Release),
-    Restart,
+    /// The setup runs; the app exits so it can replace the files.
+    Exit,
 }
 
 impl State {
@@ -229,7 +230,7 @@ pub fn transition(state: State, event: Event) -> (State, Effect) {
             Effect::StartInstall(release),
         ),
         (S::ReadyToInstall(release), E::InstallStarted) => (S::Installing(release), Effect::None),
-        (S::Installing(release), E::Installed) => (S::Installing(release), Effect::Restart),
+        (S::Installing(release), E::Installed) => (S::Installing(release), Effect::Exit),
 
         (
             S::Downloading { release, .. }
@@ -319,7 +320,7 @@ mod tests {
         assert_eq!(m.state().code(), 6);
         assert_eq!(m.handle(Event::InstallStarted), Effect::None);
         assert_eq!(m.state().code(), 7);
-        assert_eq!(m.handle(Event::Installed), Effect::Restart);
+        assert_eq!(m.handle(Event::Installed), Effect::Exit);
     }
 
     #[test]
@@ -376,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_failure_reports_error() {
+    fn setup_launch_failure_can_be_retried() {
         let mut m = Machine::default();
         m.handle(Event::CheckRequested);
         m.handle(Event::CheckFinished(Ok(Some(release("v0.2.0")))));
@@ -384,9 +385,9 @@ mod tests {
         m.handle(Event::Downloaded);
         m.handle(Event::Verified);
         m.handle(Event::InstallStarted);
-        m.handle(Event::Installed);
-        m.handle(Event::Failed(err(ErrorKind::RestartFailed)));
-        assert_eq!(m.state().error().unwrap().kind, ErrorKind::RestartFailed);
+        m.handle(Event::Failed(err(ErrorKind::InstallFailed)));
+        assert_eq!(m.state().error().unwrap().kind, ErrorKind::InstallFailed);
+        assert_eq!(m.state().installable(), Some(&release("v0.2.0")));
     }
 
     #[test]
@@ -430,7 +431,6 @@ mod tests {
             NotInstalled,
             NoWritePermission,
             InstallFailed,
-            RestartFailed,
             Other,
         ];
         let mut codes: Vec<_> = kinds.iter().map(|k| k.code()).collect();
