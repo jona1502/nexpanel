@@ -152,7 +152,7 @@ impl UiStrings {
         autostart: "Bei der Anmeldung starten (im Tray)",
         tray_autostart: "Bei der Anmeldung starten",
         os_name: "Linux",
-        brightness_hint: "Ohne DDC/CI oder internes Backlight bleibt ein Display sichtbar, aber nicht regelbar.",
+        brightness_hint: "Unter Linux ist nur das interne Backlight (Laptop) regelbar; externe Monitore folgen später.",
         super_key: "Super",
         font_family: "",
         autostart_command: "Toggle start at login",
