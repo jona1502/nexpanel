@@ -9,6 +9,7 @@ impl Backend {
     pub(super) fn refresh(&mut self) -> AudioSnapshot {
         diagnose()
     }
+    pub(super) fn set_metering(&mut self, _: bool) {}
     pub(super) fn peaks(&self) -> Vec<(String, f32)> {
         Vec::new()
     }

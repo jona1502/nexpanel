@@ -668,6 +668,8 @@ impl Backend {
         self.sync();
         self.snapshot()
     }
+    /// Core Audio meters are read on demand: nothing to start or stop.
+    pub(super) fn set_metering(&mut self, _: bool) {}
     /// Raw peak per app row from the sessions known at the last refresh.
     pub(super) fn peaks(&self) -> Vec<(String, f32)> {
         self.state
