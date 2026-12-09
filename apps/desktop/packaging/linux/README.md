@@ -35,4 +35,4 @@ Es gibt unter Linux keinen eingebauten Updater: neue Version herunterladen und `
 
 ## Grenzen (v1)
 
-Keine GPU-/VRAM-Anzeige, keine DDC/CI-Helligkeit externer Monitore, kein Display-Hotplug, kein Wayland-Hotkey. Weitere Einschränkungen und der Teststand stehen im Repository: https://github.com/jona1502/nexpanel
+Keine GPU-/VRAM-Anzeige, kein Wayland-Hotkey. Audio folgt dem Standardgerät (keine Geräteliste, kein Gerätewechsel in NexPanel). Helligkeit nur für das eingebaute Laptop-Display (Backlight, per logind); keine DDC/CI-Helligkeit externer Monitore, kein Display-Hotplug. Weitere Einschränkungen und der Teststand stehen im Repository: https://github.com/jona1502/nexpanel
