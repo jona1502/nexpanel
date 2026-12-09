@@ -291,9 +291,14 @@ mod tests {
 
     #[test]
     fn only_windows_ships_an_in_app_updater() {
-        assert!(UiStrings::WINDOWS.updater);
-        assert!(!UiStrings::LINUX.updater);
-        assert!(!UiStrings::GENERIC.updater);
+        assert_eq!(
+            [
+                UiStrings::WINDOWS.updater,
+                UiStrings::LINUX.updater,
+                UiStrings::GENERIC.updater
+            ],
+            [true, false, false]
+        );
         assert_eq!(UI.updater, cfg!(windows));
     }
 
