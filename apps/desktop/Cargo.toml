@@ -5,6 +5,8 @@ edition = "2024"
 rust-version = "1.96.1"
 publish = false
 build = "build.rs"
+description = "NexPanel: Tray-Systemsteuerung für Lautstärke, Helligkeit, Timer und Suche"
+repository = "https://github.com/jona1502/nexpanel"
 
 [dependencies]
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-18", "unstable-winit-030"] }
@@ -22,6 +24,70 @@ windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security
 # Needed by the `#[implement]` macro (COM callbacks); same version as `windows`.
 windows-core = "=0.62.2"
 
+# `clock_gettime(CLOCK_BOOTTIME)` (suspend-safe clock) and `getuid` (private runtime-dir fallback);
+# `std` has neither. Already in the lockfile through the windowing stack.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+# System clipboard for NexSearch results (X11 and Wayland data-control); already in the lockfile
+# through the windowing stack (Slint uses it for text fields), so it adds no new package.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# X11 client for the global hotkey (key grab on the root window) and, later, the popup placement.
+# Pure Rust (no libxcb); already in the lockfile through winit, only the `xkb` request set
+# (detectable auto-repeat) is enabled on top.
+x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
+# Tray icon (StatusNotifierItem + dbusmenu) without GTK or libappindicator. `async-io` shares the
+# executor zbus already uses in the tree (accessibility); `blocking` is the thread-based API.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+# Desktop notifications (`org.freedesktop.Notifications`) and the logind resume signal over
+# D-Bus; the same zbus the accessibility backend and ksni use, in its blocking flavour.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# PulseAudio client (PipeWire answers the same protocol through pipewire-pulse) for the audio tab:
+# default output device, per-app stream volumes and peak meters. Links `libpulse` (dlopen is not
+# offered); the threaded mainloop and context are used from the audio worker thread only.
+libpulse-binding = "2"
+
 [build-dependencies]
 slint-build = "=1.18.1"
+
+# Only the Windows host embeds the manifest (see build.rs).
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
+
+# Debian/Ubuntu package for `cargo deb -p nexpanel` (cargo-deb), built by .github/workflows/release.yml
+# after `cargo build --release` and `scripts/package-linux.sh` (which leaves THIRD-PARTY-NOTICES.md in
+# dist/linux/). Asset sources are relative to this directory, except `target/release/...`, which
+# cargo-deb maps to the real target directory. Dry run in CI: `.github/workflows/ci.yml` (deb-metadata).
+[package.metadata.deb]
+name = "nexpanel"
+maintainer = "NexPanel contributors <noreply@invalid>"
+copyright = "2026 NexPanel contributors"
+license-file = ["packaging/linux/copyright", "0"]
+extended-description = """Tray control center: volume and brightness, timers and stopwatch, system monitor and the NexSearch launcher. Needs a StatusNotifierItem tray (KDE Plasma; GNOME with the AppIndicator extension) and an X11 or XWayland session."""
+section = "utils"
+priority = "optional"
+revision = "1"
+# `$auto` is what dpkg-shlibdeps finds linked into the binary (libc6, libfontconfig1, ...). The
+# libraries below are loaded at run time (dlopen) by the windowing stack or the audio client, so
+# shlibdeps cannot see them. EXTEND THIS LIST WHEN A RUNTIME LIBRARY IS ADDED:
+#   libpulse0           Phase 6 (audio, libpulse-binding): linked since Phase 6 (so `$auto` also lists it), kept here explicitly.
+#   libxkbcommon*, libx11-6, libx11-xcb1, libxcb1, libxcursor1: winit/X11 (dlopen).
+# Phase 7 (backlight) writes through logind D-Bus and needs no library; an i2c/udev rule for DDC/CI
+# would be a maintainer script or an extra asset (see docs/superpowers/specs/linux-phase9-results.md).
+depends = "$auto, libpulse0, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxcursor1"
+# Installed by default by apt, but the app also runs without them (Wayland session without XWayland).
+recommends = "libwayland-client0, libwayland-cursor0"
+# Alarm sound (`paplay`) and error dialogs (`zenity` or `kdialog`), tray on GNOME.
+suggests = "pulseaudio-utils, zenity | kdialog, gnome-shell-extension-appindicator"
+assets = [
+    ["target/release/nexpanel", "usr/bin/", "755"],
+    ["packaging/linux/nexpanel.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/icons/hicolor/16x16/apps/nexpanel.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["packaging/linux/icons/hicolor/32x32/apps/nexpanel.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["packaging/linux/icons/hicolor/48x48/apps/nexpanel.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["packaging/linux/icons/hicolor/64x64/apps/nexpanel.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["packaging/linux/icons/hicolor/128x128/apps/nexpanel.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["packaging/linux/icons/hicolor/256x256/apps/nexpanel.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["packaging/linux/icons/hicolor/scalable/apps/nexpanel.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["packaging/linux/README.md", "usr/share/doc/nexpanel/README.md", "644"],
+    ["../../dist/linux/THIRD-PARTY-NOTICES.md", "usr/share/doc/nexpanel/THIRD-PARTY-NOTICES.md", "644"],
+]

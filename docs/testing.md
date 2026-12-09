@@ -291,6 +291,27 @@ Einstellungen (Tab „Einstellungen“, Karte „NexSearch“): Hotkey Alt+Leert
 
 Bei Fokus-Verweigerung durch Windows (Vordergrundsperre) schließt sich das Suchfenster nach etwa 0,4 s selbst, statt auf dem Bildschirm hängen zu bleiben. Ein Smoke-Test mit synthetischen Tastendrücken (Hotkey, Tippen, Fensterhöhe 56 → 101 → 453 px, Esc, Umschalten, Position „Oben“ aus `settings.json`) lief auf einem Debug-Build; Dropdown-Auswahl per Maus und mehrere Monitore sind nicht automatisiert geprüft.
 
+## NexSearch: Ein/Aus-Schalter (feat/nexsearch-toggle-autostart-hint)
+
+Automatisch getestet: Entscheidungslogik und Tray-Meldungsregeln (`hotkey_sync`), Lesen/Schreiben des Felds `search_enabled` (`config::switch_tests`), Zählung offener Speicherbefehle (`settings_worker::outstanding_tests`) und die Slint-Struktur der Karte (`search_switch_leads_the_nexsearch_card_and_locks_its_fields`).
+
+Alle Handtests dieses Abschnitts sind **nicht ausgeführt**: Sie starten die App und bleiben es, bis der Defender-Vorfall geklärt ist.
+
+| Nr. | Aktion | Erwartung |
+|---|---|---|
+| S19 | Einstellungen > NexSearch: „NexSearch aktivieren“ abwählen | Kürzel sofort frei (anderes Programm kann es registrieren, z. B. PowerToys Run); beide Dropdowns gesperrt und gedimmt, Werte sichtbar; Kürzel-Hinweis weg; Tastatur: Tab erreicht die Checkbox, Leertaste schaltet |
+| S20 | Aus: Kürzel drücken; wieder anwählen | Aus: nichts passiert. An: Kürzel öffnet die Suche sofort, ohne Neustart; Kürzel und Position wie zuvor |
+| S21 | Testprofil (`LOCALAPPDATA` auf Testordner) mit `"search_enabled": false` starten | Kein Log `Hotkey … registriert`, Kürzel für andere Programme frei, keine Sprechblase, kein Hinweis im Tab |
+| S22 | Kürzel belegt (PowerToys Run mit Alt+Space), Schalter ausschalten und einschalten | Schalter bleibt an, Orange-Hinweis nur im Einstellungs-Tab, **keine** Sprechblase, jedes Einschalten versucht erneut (ein Logeintrag je Versuch) |
+| S23 | Wie S16 (Fallback aktiv), dann ausschalten | Auch die weiter aktive alte Kombination ist frei |
+| S24 | Testprofil: `settings.json` durch ein gleichnamiges Verzeichnis ersetzen, Schalter ausschalten | Fehlertext, Schalter springt zurück auf „an“, Kürzel wieder registriert, bei Konflikt keine Sprechblase |
+| S25 | „Einstellungen zurücksetzen“ bei ausgeschaltetem Schalter | Schalter an, Kürzel registriert |
+| S26 | `settings.json` ohne Feld bzw. mit `"search_enabled":"nein"` | Schalter an, übrige Werte erhalten; unlesbare Datei: Standardwerte, ebenfalls an |
+| S27 | Zweimal schnell hintereinander aus/an klicken | Endzustand „an“, Log zeigt je Einschalten höchstens eine Registrierung, keine Sprechblase |
+| S28 | Testprofil: `settings.json` durch ein gleichnamiges Verzeichnis ersetzen, Kürzel im Dropdown auf eine belegte Kombination wechseln | Fehlertext, Dropdown springt zurück; **keine** zusätzliche Sprechblase beim Zurückstellen (nur Orange-Hinweis im Tab, falls das alte Kürzel belegt ist) |
+
+Nicht von Hand auslösbar und deshalb als nicht getestet vermerkt: Schließen eines offenen Suchfensters beim Ausschalten (es schließt sich schon beim Fokusverlust, den der Klick im Panel auslöst), ein bereits eingereihter Tastendruck beim Ausschalten und ein Kürzelwechsel bei ausgeschaltetem Schalter (Dropdown dann gesperrt; nur durch `hotkey_sync::tests` abgedeckt). `SearchController::close` und der Gate-Check im Handler haben keinen automatischen Test (brauchen ein Fenster).
+
 ## NexSearch: Launcher mit shell:AppsFolder (agent/launcher-appsfolder)
 
 Der Launcher indexiert zusätzlich den virtuellen Ordner `shell:AppsFolder` (Store-/UWP-Apps wie Spotify und klassische Apps) neben den Startmenü-`.lnk`-Dateien. Start über `ShellExecuteW` mit `shell:AppsFolder\<AppUserModelID>`. Bei gleichem Namen gewinnt der AppsFolder-Eintrag (startet zuverlässig über die AppUserModelID). Die Aufzählung läuft mit eigenem COM-Init im Index-Thread. Kombination/Deduplizierung ist per Mock getestet (`combined_source_prefers_earlier_source`). Manuell: Alt+Leertaste, „spotify“ eingeben, Enter startet Spotify.

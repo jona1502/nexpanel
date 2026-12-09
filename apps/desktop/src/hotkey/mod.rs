@@ -4,46 +4,81 @@
 //! tested with a mock. The Win32 backend ([`SystemHotkey`]) owns a hidden message-only window on
 //! the UI thread; `WM_HOTKEY` is delivered by the message pump that `slint::run_event_loop`
 //! already runs, so no extra thread is needed.
+//!
+//! The Linux backend (`linux.rs`, X11 key grab via `x11rb`) waits for key presses on its own
+//! thread and hands them to the UI thread; its pure parts are in `linux_keys.rs`.
 
-/// `MOD_*` flag values of `RegisterHotKey`.
-pub const MOD_ALT: u32 = 0x0001;
-pub const MOD_CONTROL: u32 = 0x0002;
-pub const MOD_SHIFT: u32 = 0x0004;
-pub const MOD_WIN: u32 = 0x0008;
-/// `VK_SPACE`.
-pub const VK_SPACE: u32 = 0x20;
-/// `ERROR_HOTKEY_ALREADY_REGISTERED`: Alt+Space is also the system menu shortcut of many apps.
-pub const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
+/// Modifier keys of a [`Hotkey`], platform neutral. Each backend maps them to its own flags
+/// (`MOD_*` for `RegisterHotKey`, X11 masks, portal strings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers(u8);
+
+impl Modifiers {
+    pub const NONE: Modifiers = Modifiers(0);
+    pub const ALT: Modifiers = Modifiers(1);
+    pub const CTRL: Modifiers = Modifiers(1 << 1);
+    pub const SHIFT: Modifiers = Modifiers(1 << 2);
+    /// The Windows key (Super on Linux).
+    pub const SUPER: Modifiers = Modifiers(1 << 3);
+
+    /// True if every modifier of `other` is set.
+    pub fn contains(self, other: Modifiers) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for Modifiers {
+    type Output = Modifiers;
+    fn bitor(self, rhs: Modifiers) -> Modifiers {
+        Modifiers(self.0 | rhs.0)
+    }
+}
+
+/// The non-modifier key of a [`Hotkey`], platform neutral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Space,
+    /// An upper case ASCII letter or a digit.
+    Char(char),
+    /// `F1` to `F24`.
+    Function(u8),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
-    pub modifiers: u32,
-    pub vk: u32,
+    pub modifiers: Modifiers,
+    pub key: Key,
 }
 
 impl Hotkey {
     pub const ALT_SPACE: Hotkey = Hotkey {
-        modifiers: MOD_ALT,
-        vk: VK_SPACE,
+        modifiers: Modifiers::ALT,
+        key: Key::Space,
     };
 
-    /// Human readable name, e.g. `Alt+Leertaste`.
+    /// Human readable name, e.g. `Alt+Leertaste`; the Super key is named as on this system
+    /// ("Win" on Windows, "Super" on Linux).
     pub fn label(&self) -> String {
+        self.label_with(crate::platform::UI.super_key)
+    }
+
+    /// `label` with an explicit name for the Super key.
+    pub fn label_with(&self, super_key: &str) -> String {
         let mut parts: Vec<String> = Vec::new();
         for (flag, name) in [
-            (MOD_WIN, "Win"),
-            (MOD_CONTROL, "Strg"),
-            (MOD_ALT, "Alt"),
-            (MOD_SHIFT, "Umschalt"),
+            (Modifiers::SUPER, super_key),
+            (Modifiers::CTRL, "Strg"),
+            (Modifiers::ALT, "Alt"),
+            (Modifiers::SHIFT, "Umschalt"),
         ] {
-            if self.modifiers & flag != 0 {
+            if self.modifiers.contains(flag) {
                 parts.push(name.into());
             }
         }
-        parts.push(match self.vk {
-            VK_SPACE => "Leertaste".into(),
-            vk @ (0x30..=0x39 | 0x41..=0x5A) => char::from(vk as u8).to_string(),
-            vk => format!("0x{vk:02X}"),
+        parts.push(match self.key {
+            Key::Space => "Leertaste".into(),
+            Key::Char(c) => c.to_string(),
+            Key::Function(n) => format!("F{n}"),
         });
         parts.join("+")
     }
@@ -53,30 +88,26 @@ impl Hotkey {
 pub enum HotkeyError {
     /// Another program (or the system) already owns the combination.
     Conflict,
-    /// Any other Win32 error code.
+    /// The system offers no way to register a hotkey (no X server on Linux, e.g. a Wayland
+    /// session without XWayland).
+    Unavailable,
+    /// Any other backend error code (a Win32 error code on Windows).
     Other(u32),
 }
 
-impl HotkeyError {
-    /// Accepts a plain Win32 error code or an `HRESULT_FROM_WIN32` value (`0x8007xxxx`).
-    pub fn from_code(code: u32) -> Self {
-        let win32 = if code >> 16 == 0x8007 {
-            code & 0xFFFF
-        } else {
-            code
-        };
-        if win32 == ERROR_HOTKEY_ALREADY_REGISTERED {
-            Self::Conflict
-        } else {
-            Self::Other(win32)
-        }
-    }
-}
+/// Error number the platform reports for a taken combination; only Windows has one.
+#[cfg(windows)]
+const CONFLICT_CODE: &str = " (Fehler 1409)";
+#[cfg(not(windows))]
+const CONFLICT_CODE: &str = "";
+/// Shown when no hotkey service is reachable (`HotkeyError::Unavailable`).
+const UNAVAILABLE: &str = "kein X11-Server erreichbar (unter Wayland wird XWayland benötigt)";
 
 impl std::fmt::Display for HotkeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Conflict => write!(f, "Tastenkombination ist bereits belegt (Fehler 1409)"),
+            Self::Conflict => write!(f, "Tastenkombination ist bereits belegt{CONFLICT_CODE}"),
+            Self::Unavailable => write!(f, "{UNAVAILABLE}"),
             Self::Other(code) => write!(f, "Registrierung fehlgeschlagen (Fehler {code})"),
         }
     }
@@ -95,13 +126,15 @@ pub enum HotkeyStatus {
     Active,
     /// Combination already taken by someone else.
     Conflict,
+    /// No hotkey service on this system (`HotkeyError::Unavailable`).
+    Unavailable,
     Failed(u32),
 }
 
 impl HotkeyStatus {
     /// True if the user should be told that the hotkey does not work.
     pub fn is_problem(&self) -> bool {
-        matches!(self, Self::Conflict | Self::Failed(_))
+        matches!(self, Self::Conflict | Self::Unavailable | Self::Failed(_))
     }
 
     /// Hint for the settings tab; empty while nothing is worth saying.
@@ -121,8 +154,10 @@ impl HotkeyStatus {
             Self::Inactive => String::new(),
             Self::Active => format!("Globale Suche: {name}"),
             Self::Conflict => format!(
-                "{name} ist bereits belegt (anderes Programm oder Systemfunktion, z. B. PowerToys Run). {tail}"
+                "{name} ist bereits belegt ({}). {tail}",
+                crate::platform::UI.hotkey_owner
             ),
+            Self::Unavailable => format!("{name} ist nicht verfügbar: {UNAVAILABLE}. {tail}"),
             Self::Failed(code) => {
                 format!("{name} konnte nicht registriert werden (Fehler {code}). {tail}")
             }
@@ -134,6 +169,7 @@ impl From<HotkeyError> for HotkeyStatus {
     fn from(error: HotkeyError) -> Self {
         match error {
             HotkeyError::Conflict => Self::Conflict,
+            HotkeyError::Unavailable => Self::Unavailable,
             HotkeyError::Other(code) => Self::Failed(code),
         }
     }
@@ -238,10 +274,17 @@ impl<B: HotkeyBackend> HotkeyManager<B> {
             }
             Err(HotkeyError::Conflict) => {
                 log::warn!(
-                    "Hotkey {} ist bereits belegt (Fehler 1409), globale Suche nur ohne Hotkey",
+                    "Hotkey {} ist bereits belegt{CONFLICT_CODE}, globale Suche nur ohne Hotkey",
                     self.hotkey.label()
                 );
                 HotkeyStatus::Conflict
+            }
+            Err(HotkeyError::Unavailable) => {
+                log::warn!(
+                    "Hotkey {} nicht registrierbar: {UNAVAILABLE}",
+                    self.hotkey.label()
+                );
+                HotkeyStatus::Unavailable
             }
             Err(HotkeyError::Other(code)) => {
                 log::error!(
@@ -268,177 +311,20 @@ impl<B: HotkeyBackend> Drop for HotkeyManager<B> {
 }
 
 #[cfg(windows)]
-pub use win::SystemHotkey;
-
+mod windows;
 #[cfg(windows)]
-mod win {
-    use super::*;
-    use windows::{
-        Win32::{
-            Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
-            System::LibraryLoader::GetModuleHandleW,
-            UI::{
-                Input::KeyboardAndMouse::{
-                    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
-                },
-                WindowsAndMessaging::{
-                    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-                    GetWindowLongPtrW, HWND_MESSAGE, RegisterClassW, SetWindowLongPtrW,
-                    WINDOW_EX_STYLE, WINDOW_STYLE, WM_HOTKEY, WNDCLASSW,
-                },
-            },
-        },
-        core::{PCWSTR, w},
-    };
-
-    const CLASS_NAME: PCWSTR = w!("NexPanelHotkeyHost");
-    const HOTKEY_ID: i32 = 1;
-
-    struct Shared {
-        handler: Box<dyn Fn()>,
-    }
-
-    /// Win32 backend: a hidden message-only window that receives `WM_HOTKEY` on the UI thread.
-    pub struct SystemHotkey {
-        hwnd: HWND,
-        /// Kept alive for the window procedure (reached through `GWLP_USERDATA`).
-        _shared: Box<Shared>,
-        registered: bool,
-    }
-
-    impl SystemHotkey {
-        /// Must be called on the UI thread; `handler` runs there, inside the message pump.
-        pub fn new(handler: Box<dyn Fn()>) -> Result<Self, HotkeyError> {
-            let hwnd = create_window().map_err(|e| HotkeyError::from_code(e.code().0 as u32))?;
-            let shared = Box::new(Shared { handler });
-            // SAFETY: the pointer targets the boxed `Shared`, which `Drop` detaches again
-            // before the box is freed.
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*shared as *const Shared as isize);
-            }
-            Ok(Self {
-                hwnd,
-                _shared: shared,
-                registered: false,
-            })
-        }
-    }
-
-    impl HotkeyBackend for SystemHotkey {
-        fn register(&mut self, hotkey: Hotkey) -> Result<(), HotkeyError> {
-            // SAFETY: valid window of this thread, plain values.
-            let result = unsafe {
-                RegisterHotKey(
-                    Some(self.hwnd),
-                    HOTKEY_ID,
-                    HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT,
-                    hotkey.vk,
-                )
-            };
-            match result {
-                Ok(()) => {
-                    self.registered = true;
-                    Ok(())
-                }
-                Err(e) => Err(HotkeyError::from_code(e.code().0 as u32)),
-            }
-        }
-
-        fn unregister(&mut self) -> Result<(), HotkeyError> {
-            if !self.registered {
-                return Ok(());
-            }
-            self.registered = false;
-            // SAFETY: valid window of this thread, id registered by `register`.
-            unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_ID) }
-                .map_err(|e| HotkeyError::from_code(e.code().0 as u32))
-        }
-    }
-
-    impl Drop for SystemHotkey {
-        fn drop(&mut self) {
-            let _ = self.unregister();
-            // SAFETY: detach the window procedure from `Shared` before anything is freed, then
-            // destroy the window this host created.
-            unsafe {
-                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
-                let _ = DestroyWindow(self.hwnd);
-            }
-        }
-    }
-
-    unsafe extern "system" fn wnd_proc(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        if msg == WM_HOTKEY && wparam.0 == HOTKEY_ID as usize {
-            // SAFETY: the pointer is either null or the boxed `Shared` of a live `SystemHotkey`
-            // (detached in `Drop` before it is freed). Everything runs on the creating thread.
-            let shared =
-                unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared).as_ref() };
-            if let Some(shared) = shared {
-                // A panic must not unwind through the `extern "system"` window procedure.
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (shared.handler)()))
-                    .is_err()
-                {
-                    log::error!("Panik im Hotkey-Handler abgefangen");
-                }
-            }
-            return LRESULT(0);
-        }
-        // SAFETY: forwards the unchanged arguments of this window procedure.
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-    }
-
-    fn create_window() -> windows::core::Result<HWND> {
-        // SAFETY: standard class registration and window creation; the class name and
-        // procedure are 'static. Registering twice is tolerated (class already exists).
-        unsafe {
-            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-            let class = WNDCLASSW {
-                lpfnWndProc: Some(wnd_proc),
-                hInstance: instance,
-                lpszClassName: CLASS_NAME,
-                ..Default::default()
-            };
-            RegisterClassW(&class);
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                CLASS_NAME,
-                w!("NexPanel Hotkey"),
-                WINDOW_STYLE(0),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                Some(instance),
-                None,
-            )
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub struct SystemHotkey;
-#[cfg(not(windows))]
-impl SystemHotkey {
-    pub fn new(_: Box<dyn Fn()>) -> Result<Self, HotkeyError> {
-        Ok(Self)
-    }
-}
-#[cfg(not(windows))]
-impl HotkeyBackend for SystemHotkey {
-    fn register(&mut self, _: Hotkey) -> Result<(), HotkeyError> {
-        Err(HotkeyError::Other(0))
-    }
-    fn unregister(&mut self) -> Result<(), HotkeyError> {
-        Ok(())
-    }
-}
+pub use windows::SystemHotkey;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::SystemHotkey;
+// Pure, so its tests also run on the Windows host.
+#[cfg(any(target_os = "linux", test))]
+mod linux_keys;
+#[cfg(not(any(windows, target_os = "linux")))]
+mod stub;
+#[cfg(not(any(windows, target_os = "linux")))]
+pub use stub::SystemHotkey;
 
 #[cfg(test)]
 mod tests {
@@ -481,22 +367,6 @@ mod tests {
             self.calls.borrow_mut().unregistered += 1;
             self.unregister_result
         }
-    }
-
-    #[test]
-    fn classifies_win32_codes_and_hresults() {
-        assert_eq!(HotkeyError::from_code(1409), HotkeyError::Conflict);
-        assert_eq!(HotkeyError::from_code(0x8007_0581), HotkeyError::Conflict);
-        assert_eq!(HotkeyError::from_code(1400), HotkeyError::Other(1400));
-        assert_eq!(
-            HotkeyError::from_code(0x8007_0578),
-            HotkeyError::Other(0x578)
-        );
-        // Non-Win32 facility: 0x0581 low bits must not be mistaken for 1409.
-        assert_eq!(
-            HotkeyError::from_code(0x8004_0581),
-            HotkeyError::Other(0x8004_0581)
-        );
     }
 
     #[test]
@@ -576,23 +446,43 @@ mod tests {
     }
 
     #[test]
+    fn modifiers_combine_and_report_membership() {
+        let both = Modifiers::CTRL | Modifiers::SHIFT;
+        assert!(both.contains(Modifiers::CTRL));
+        assert!(both.contains(Modifiers::SHIFT));
+        assert!(both.contains(Modifiers::CTRL | Modifiers::SHIFT));
+        assert!(!both.contains(Modifiers::ALT));
+        assert!(!both.contains(Modifiers::CTRL | Modifiers::ALT));
+        assert!(Modifiers::NONE.contains(Modifiers::NONE));
+        assert!(!Modifiers::NONE.contains(Modifiers::ALT));
+    }
+
+    #[test]
     fn labels_and_messages() {
         assert_eq!(Hotkey::ALT_SPACE.label(), "Alt+Leertaste");
         assert_eq!(
             Hotkey {
-                modifiers: MOD_CONTROL | MOD_SHIFT,
-                vk: u32::from(b'K')
+                modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+                key: Key::Char('K')
             }
             .label(),
             "Strg+Umschalt+K"
         );
         assert_eq!(
             Hotkey {
-                modifiers: MOD_WIN,
-                vk: 0x70
+                modifiers: Modifiers::SUPER,
+                key: Key::Function(1)
+            }
+            .label_with("Win"),
+            "Win+F1"
+        );
+        assert_eq!(
+            Hotkey {
+                modifiers: Modifiers::SUPER | Modifiers::ALT,
+                key: Key::Space
             }
             .label(),
-            "Win+0x70"
+            format!("{}+Alt+Leertaste", crate::platform::UI.super_key)
         );
         let hk = Hotkey::ALT_SPACE;
         assert_eq!(HotkeyStatus::Inactive.message(&hk), "");
@@ -607,8 +497,8 @@ mod tests {
     }
 
     const CTRL_ALT_SPACE: Hotkey = Hotkey {
-        modifiers: MOD_CONTROL | MOD_ALT,
-        vk: VK_SPACE,
+        modifiers: Modifiers(Modifiers::CTRL.0 | Modifiers::ALT.0),
+        key: Key::Space,
     };
 
     #[test]
@@ -710,8 +600,28 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_backend_is_a_problem_with_its_own_message() {
+        let (mock, calls) = Mock::new(vec![Err(HotkeyError::Unavailable)]);
+        let mut manager = HotkeyManager::new(mock, Hotkey::ALT_SPACE);
+        assert_eq!(manager.register(), HotkeyStatus::Unavailable);
+        assert!(manager.status().is_problem());
+        assert_eq!(
+            HotkeyStatus::from(HotkeyError::Unavailable),
+            HotkeyStatus::Unavailable
+        );
+        let message = manager.message();
+        assert!(message.contains("X11"), "{message}");
+        assert!(message.contains("nicht erreichbar"), "{message}");
+        manager.unregister();
+        drop(manager);
+        assert_eq!(calls.borrow().unregistered, 0, "nothing was registered");
+    }
+
+    #[test]
     fn error_display_mentions_code() {
+        #[cfg(windows)]
         assert!(HotkeyError::Conflict.to_string().contains("1409"));
+        assert!(HotkeyError::Unavailable.to_string().contains("X11"));
         assert!(HotkeyError::Other(7).to_string().contains('7'));
     }
 }

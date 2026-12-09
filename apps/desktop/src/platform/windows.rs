@@ -1,16 +1,7 @@
-#[derive(Clone, Copy, Debug)]
-pub struct Area {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-pub fn popup_position(a: Area, c: (i32, i32), s: (i32, i32)) -> (i32, i32) {
-    (
-        (c.0 - s.0 / 2).clamp(a.left, (a.right - s.0).max(a.left)),
-        (c.1 - s.1 - 8).clamp(a.top, (a.bottom - s.1).max(a.top)),
-    )
-}
+//! Windows backend of the platform layer: Registry autostart, named-object single instance,
+//! window placement via Win32, tool-window style and message boxes.
+use super::{Anchor, Area, Autostart, AutostartState, Notifier, SingleInstance, popup_bounds_at};
+
 pub fn autostart_command(path: &str) -> String {
     format!("\"{path}\" --background")
 }
@@ -24,80 +15,6 @@ pub fn autostart_matches(stored: &str, exe: &str) -> bool {
 pub fn may_remove_autostart(stored: Option<&str>, exe: &str) -> bool {
     stored.is_some_and(|s| autostart_matches(s, exe))
 }
-#[derive(Debug)]
-pub struct PopupBounds {
-    pub position: (i32, i32),
-    pub physical_size: (u32, u32),
-    pub logical_size: (f64, f64),
-}
-/// Where the popup attaches: the tray icon's rectangle, or a bare point (cursor fallback).
-#[derive(Clone, Copy, Debug)]
-pub enum Anchor {
-    Icon(Area),
-    Point((i32, i32)),
-}
-impl Anchor {
-    pub fn center(self) -> (i32, i32) {
-        match self {
-            Anchor::Icon(i) => ((i.left + i.right) / 2, (i.top + i.bottom) / 2),
-            Anchor::Point(p) => p,
-        }
-    }
-}
-/// Places the popup next to the icon on the side facing the work area. The taskbar edge follows
-/// from where the icon lies relative to `work`; an icon inside the work area (overflow flyout,
-/// auto-hidden taskbar) gets the popup above it. The result is clamped into `inset`.
-pub fn icon_popup_position(work: Area, inset: Area, icon: Area, s: (i32, i32)) -> (i32, i32) {
-    const GAP: i32 = 8;
-    let (cx, cy) = Anchor::Icon(icon).center();
-    let (x, y) = if icon.right <= work.left {
-        (icon.right + GAP, cy - s.1 / 2)
-    } else if icon.left >= work.right {
-        (icon.left - s.0 - GAP, cy - s.1 / 2)
-    } else if icon.bottom <= work.top {
-        (cx - s.0 / 2, icon.bottom + GAP)
-    } else {
-        (cx - s.0 / 2, icon.top - s.1 - GAP)
-    };
-    (
-        x.clamp(inset.left, (inset.right - s.0).max(inset.left)),
-        y.clamp(inset.top, (inset.bottom - s.1).max(inset.top)),
-    )
-}
-pub fn popup_bounds(area: Area, cursor: (i32, i32), scale: f64) -> PopupBounds {
-    popup_bounds_at(area, Anchor::Point(cursor), scale)
-}
-pub fn popup_bounds_at(area: Area, anchor: Anchor, scale: f64) -> PopupBounds {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let width = area.right.saturating_sub(area.left).max(1);
-    let height = area.bottom.saturating_sub(area.top).max(1);
-    let margin_x = if width > 16 { 8 } else { 0 };
-    let margin_y = if height > 16 { 8 } else { 0 };
-    let inset = Area {
-        left: area.left + margin_x,
-        top: area.top + margin_y,
-        right: area.right - margin_x,
-        bottom: area.bottom - margin_y,
-    };
-    let size = (
-        ((392.0 * scale).round() as i32).clamp(1, width - margin_x * 2) as u32,
-        ((440.0 * scale).round() as i32).clamp(1, height - margin_y * 2) as u32,
-    );
-    let size_i = (size.0 as i32, size.1 as i32);
-    let position = match anchor {
-        Anchor::Point(p) => popup_position(inset, p, size_i),
-        Anchor::Icon(icon) => icon_popup_position(area, inset, icon, size_i),
-    };
-    PopupBounds {
-        position,
-        physical_size: size,
-        logical_size: (size.0 as f64 / scale, size.1 as f64 / scale),
-    }
-}
 /// Tool windows get no Alt-Tab entry; `WS_EX_APPWINDOW` would force one (ADR-002).
 fn tool_window_style(ex_style: u32, tool: u32, app: u32) -> u32 {
     (ex_style | tool) & !app
@@ -108,7 +25,6 @@ fn tool_window_style(ex_style: u32, tool: u32, app: u32) -> u32 {
 /// winit's attribute hook cannot set extended styles, so on the very first show the style is
 /// applied just after it. `with_skip_taskbar(true)` (DeleteTab at creation) keeps the taskbar
 /// button away; only Alt-Tab may list the window until then.
-#[cfg(windows)]
 pub fn hide_from_alt_tab(window: &slint::Window) {
     use slint::winit_030::{
         WinitWindowAccessor,
@@ -123,7 +39,6 @@ pub fn hide_from_alt_tab(window: &slint::Window) {
         }
     });
 }
-#[cfg(windows)]
 fn apply_tool_window_style(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
@@ -138,9 +53,6 @@ fn apply_tool_window_style(hwnd: windows::Win32::Foundation::HWND) {
         }
     }
 }
-#[cfg(not(windows))]
-pub fn hide_from_alt_tab(_: &slint::Window) {}
-#[cfg(windows)]
 pub fn position(window: &slint::Window) {
     use slint::winit_030::WinitWindowAccessor;
     use windows::Win32::{
@@ -213,9 +125,6 @@ pub fn position(window: &slint::Window) {
         });
     }
 }
-#[cfg(not(windows))]
-pub fn position(_: &slint::Window) {}
-#[cfg(windows)]
 pub fn alarm() {
     unsafe {
         let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
@@ -223,8 +132,6 @@ pub fn alarm() {
         );
     }
 }
-#[cfg(not(windows))]
-pub fn alarm() {}
 
 /// Task Manager stores the user's choice in `StartupApproved\Run` (binary).
 /// First byte even (0x02, 0x06) = enabled, odd (0x03, 0x07) = disabled by user.
@@ -233,20 +140,6 @@ pub fn alarm() {}
 /// looked like defense evasion to Microsoft Defender.
 pub fn startup_approved_enabled(data: &[u8]) -> bool {
     data.first().is_none_or(|b| b % 2 == 0)
-}
-/// Effective autostart as Windows will handle it at the next logon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutostartState {
-    /// No Run value for this exe (missing, empty or pointing elsewhere).
-    Off,
-    On,
-    /// Our Run value exists, but the user disabled it in Task Manager.
-    DisabledInTaskManager,
-}
-impl AutostartState {
-    pub fn is_on(self) -> bool {
-        self == Self::On
-    }
 }
 /// `run_value`: the `NexPanel` Run value, `approved`: its `StartupApproved\Run` data.
 pub fn autostart_state(
@@ -265,10 +158,8 @@ pub fn autostart_state(
         _ => AutostartState::Off,
     }
 }
-#[cfg(windows)]
 const STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-#[cfg(windows)]
 fn startup_approved_data() -> std::io::Result<Option<Vec<u8>>> {
     use winreg::{
         RegKey,
@@ -287,105 +178,96 @@ fn startup_approved_data() -> std::io::Result<Option<Vec<u8>>> {
         Err(e) => Err(e),
     }
 }
-#[cfg(windows)]
-pub fn read_autostart_state() -> std::io::Result<AutostartState> {
-    use winreg::{
-        RegKey,
-        enums::{HKEY_CURRENT_USER, KEY_READ},
-    };
-    let key = match RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
-    {
-        Ok(k) => k,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AutostartState::Off),
-        Err(e) => return Err(e),
-    };
-    let value = match key.get_value::<String, _>("NexPanel") {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AutostartState::Off),
-        Err(e) => return Err(e),
-    };
-    let exe = std::env::current_exe()?;
-    let exe = exe.to_string_lossy();
-    if !autostart_matches(&value, &exe) {
-        return Ok(AutostartState::Off);
+/// Autostart through `HKCU\...\Run`. The Task Manager switch in `StartupApproved\Run` is only
+/// read, never written (see `startup_approved_enabled`).
+pub struct SystemAutostart;
+impl Autostart for SystemAutostart {
+    type Saved = Option<winreg::RegValue>;
+    fn read() -> std::io::Result<bool> {
+        Self::state().map(AutostartState::is_on)
     }
-    let approved = startup_approved_data()?;
-    Ok(autostart_state(Some(&value), &exe, approved.as_deref()))
-}
-pub fn read_autostart() -> std::io::Result<bool> {
-    read_autostart_state().map(AutostartState::is_on)
-}
-#[cfg(windows)]
-pub fn write_autostart(enabled: bool) -> std::io::Result<()> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
-    if enabled {
-        key.set_value(
-            "NexPanel",
-            &autostart_command(&std::env::current_exe()?.to_string_lossy()),
-        )
-    } else {
-        // Unreadable or non-string values are not ours to delete either.
-        let stored = key.get_value::<String, _>("NexPanel").ok();
+    fn state() -> std::io::Result<AutostartState> {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_CURRENT_USER, KEY_READ},
+        };
+        let key = match RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
+        {
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AutostartState::Off),
+            Err(e) => return Err(e),
+        };
+        let value = match key.get_value::<String, _>("NexPanel") {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AutostartState::Off),
+            Err(e) => return Err(e),
+        };
         let exe = std::env::current_exe()?;
-        if !may_remove_autostart(stored.as_deref(), &exe.to_string_lossy()) {
-            if stored.is_some() {
-                log::info!("Autostart-Eintrag gehört zu anderer exe, bleibt erhalten");
+        let exe = exe.to_string_lossy();
+        if !autostart_matches(&value, &exe) {
+            return Ok(AutostartState::Off);
+        }
+        let approved = startup_approved_data()?;
+        Ok(autostart_state(Some(&value), &exe, approved.as_deref()))
+    }
+    fn write(enabled: bool) -> std::io::Result<()> {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+        if enabled {
+            key.set_value(
+                "NexPanel",
+                &autostart_command(&std::env::current_exe()?.to_string_lossy()),
+            )
+        } else {
+            // Unreadable or non-string values are not ours to delete either.
+            let stored = key.get_value::<String, _>("NexPanel").ok();
+            let exe = std::env::current_exe()?;
+            if !may_remove_autostart(stored.as_deref(), &exe.to_string_lossy()) {
+                if stored.is_some() {
+                    log::info!("Autostart-Eintrag gehört zu anderer exe, bleibt erhalten");
+                }
+                return Ok(());
             }
-            return Ok(());
+            match key.delete_value("NexPanel") {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            }
         }
-        match key.delete_value("NexPanel") {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            r => r,
+    }
+    fn saved() -> std::io::Result<Self::Saved> {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_CURRENT_USER, KEY_READ},
+        };
+        let key = match RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
+        {
+            Ok(key) => key,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        match key.get_raw_value("NexPanel") {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         }
     }
-}
-#[cfg(windows)]
-pub type AutostartValue = Option<winreg::RegValue>;
-#[cfg(windows)]
-pub fn autostart_value() -> std::io::Result<AutostartValue> {
-    use winreg::{
-        RegKey,
-        enums::{HKEY_CURRENT_USER, KEY_READ},
-    };
-    let key = match RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_READ)
-    {
-        Ok(key) => key,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    match key.get_raw_value("NexPanel") {
-        Ok(value) => Ok(Some(value)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    fn restore(value: Self::Saved) -> std::io::Result<()> {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+        match value {
+            Some(value) => key.set_raw_value("NexPanel", &value),
+            None => match key.delete_value("NexPanel") {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+        }
     }
-}
-#[cfg(windows)]
-pub fn restore_autostart(value: AutostartValue) -> std::io::Result<()> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
-    match value {
-        Some(value) => key.set_raw_value("NexPanel", &value),
-        None => match key.delete_value("NexPanel") {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        },
-    }
-}
-#[cfg(not(windows))]
-pub fn autostart_value() -> std::io::Result<Option<()>> {
-    Ok(None)
-}
-#[cfg(not(windows))]
-pub fn restore_autostart(_: Option<()>) -> std::io::Result<()> {
-    Ok(())
 }
 
-#[cfg(windows)]
 pub fn report_shutdown_error(error: &str) {
     use windows::{
         Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
@@ -401,23 +283,18 @@ pub fn report_shutdown_error(error: &str) {
         );
     }
 }
-#[cfg(not(windows))]
-pub fn report_shutdown_error(error: &str) {
-    eprintln!("{error}");
-}
-#[cfg(not(windows))]
-pub fn read_autostart_state() -> std::io::Result<AutostartState> {
-    Ok(AutostartState::Off)
-}
-#[cfg(not(windows))]
-pub fn write_autostart(_: bool) -> std::io::Result<()> {
-    Err(std::io::Error::other("Autostart benötigt Windows"))
+
+/// Balloon through the tray icon (the shell has no other notification channel here).
+pub struct SystemNotifier;
+impl Notifier for SystemNotifier {
+    fn notify(title: &str, text: &str) -> bool {
+        crate::tray::notify(title, text)
+    }
 }
 
 /// Blocks until process `pid` has exited, at most `timeout`. Returns `true` when it is gone
 /// (also when it cannot be opened, i.e. no longer exists) and `false` on timeout. Used by a
 /// freshly started update instance to wait for the old one to release the single-instance mutex.
-#[cfg(windows)]
 pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
     use windows::Win32::{
         Foundation::{CloseHandle, WAIT_TIMEOUT},
@@ -434,22 +311,16 @@ pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
         result != WAIT_TIMEOUT
     }
 }
-#[cfg(not(windows))]
-pub fn wait_for_process_exit(_: u32, _: std::time::Duration) -> bool {
-    true
-}
 
 /// The named objects are scoped to the current Windows logon session.
-#[cfg(windows)]
 pub struct Instance {
     mutex: windows::Win32::Foundation::HANDLE,
     open: windows::Win32::Foundation::HANDLE,
 }
-#[cfg(windows)]
-impl Instance {
+impl SingleInstance for Instance {
     /// With `signal_open` a second instance asks the running one to open its panel;
     /// without it (autostart `--background`) it exits silently.
-    pub fn acquire(signal_open: bool) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+    fn acquire(signal_open: bool) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         use windows::{
             Win32::{
                 Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
@@ -478,14 +349,13 @@ impl Instance {
             Ok(Some(Self { mutex, open }))
         }
     }
-    pub fn open_requested(&self) -> bool {
+    fn open_requested(&self) -> bool {
         unsafe {
             windows::Win32::System::Threading::WaitForSingleObject(self.open, 0)
                 == windows::Win32::Foundation::WAIT_OBJECT_0
         }
     }
 }
-#[cfg(windows)]
 impl Drop for Instance {
     fn drop(&mut self) {
         unsafe {
@@ -495,132 +365,9 @@ impl Drop for Instance {
     }
 }
 
-/// Tray icon sizes shipped in `assets/tray-<px>.png`.
-pub const TRAY_ICON_SIZES: [u32; 4] = [16, 20, 24, 32];
-/// Pick the shipped tray icon size closest to the system small-icon size
-/// (`16 * dpi / 96` px); ties go to the larger icon, above 32 px the largest.
-pub fn pick_icon_size(dpi: u32) -> u32 {
-    pick_icon_px((16 * dpi.max(1) + 48) / 96)
-}
-
-/// Shipped tray icon size closest to `wanted` px (e.g. `SM_CXSMICON`); ties go to the larger.
-pub fn pick_icon_px(wanted: u32) -> u32 {
-    TRAY_ICON_SIZES
-        .into_iter()
-        .min_by_key(|s| (s.abs_diff(wanted), u32::MAX - s))
-        .unwrap_or(32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn high_dpi_popup_fits_work_area_with_margin() {
-        let area = Area {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1040,
-        };
-        let bounds = popup_bounds(area, (1900, 1030), 2.0);
-        assert!(bounds.logical_size.1 <= 512.0);
-        assert_eq!(bounds.logical_size.0, 392.0);
-        assert!(bounds.position.0 >= 8 && bounds.position.1 >= 8);
-        assert!(bounds.position.0 + bounds.physical_size.0 as i32 <= area.right - 8);
-        assert!(bounds.position.1 + bounds.physical_size.1 as i32 <= area.bottom - 8);
-    }
-    #[test]
-    fn popup_bounds_fit_negative_monitor_with_top_taskbar() {
-        let area = Area {
-            left: -1920,
-            top: 64,
-            right: 0,
-            bottom: 1080,
-        };
-        let bounds = popup_bounds(area, (-1900, 0), 2.0);
-        assert_eq!(bounds.position.0, -1912);
-        assert_eq!(bounds.position.1, 72);
-        assert!(bounds.position.1 + bounds.physical_size.1 as i32 <= 1072);
-        let normal = popup_bounds(area, (-50, 1000), 1.0);
-        assert_eq!(normal.logical_size, (392.0, 440.0));
-        assert_eq!(normal.physical_size, (392, 440));
-    }
-    #[test]
-    fn clamps_negative_monitor_and_left_taskbar() {
-        assert_eq!(
-            popup_position(
-                Area {
-                    left: -1840,
-                    top: 0,
-                    right: 0,
-                    bottom: 1080
-                },
-                (-1900, 1080),
-                (400, 620)
-            ),
-            (-1840, 452)
-        );
-    }
-    #[test]
-    fn respects_top_taskbar_and_small_work_area() {
-        assert_eq!(
-            popup_position(
-                Area {
-                    left: 0,
-                    top: 48,
-                    right: 300,
-                    bottom: 500
-                },
-                (20, 0),
-                (392, 440)
-            ),
-            (0, 48)
-        );
-    }
-    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Area {
-        Area {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
-    #[test]
-    fn popup_sits_above_icon_for_bottom_taskbar() {
-        let work = rect(0, 0, 1920, 1032);
-        let icon = rect(1700, 1032, 1724, 1080);
-        let b = popup_bounds_at(work, Anchor::Icon(icon), 1.0);
-        assert_eq!(b.position, (1516, 1032 - 440 - 8));
-        assert!(b.position.0 + 392 <= 1920 - 8, "clamped into work area");
-    }
-    #[test]
-    fn popup_follows_taskbar_edge() {
-        let s = (400, 620);
-        let work = rect(0, 48, 1920, 1080);
-        let inset = rect(8, 56, 1912, 1072);
-        let top = icon_popup_position(work, inset, rect(1700, 0, 1724, 48), s);
-        assert_eq!(top, (1512, 56));
-        let work = rect(60, 0, 1920, 1080);
-        let left = icon_popup_position(work, rect(68, 0, 1912, 1072), rect(0, 900, 60, 924), s);
-        assert_eq!(left, (68, 452));
-        let work = rect(0, 0, 1860, 1080);
-        let right =
-            icon_popup_position(work, rect(8, 8, 1852, 1072), rect(1860, 900, 1920, 924), s);
-        assert_eq!(right, (1452, 452));
-    }
-    #[test]
-    fn icon_inside_work_area_gets_popup_above_it() {
-        let work = rect(0, 0, 1920, 1080);
-        let inset = rect(8, 8, 1912, 1072);
-        let p = icon_popup_position(work, inset, rect(1000, 900, 1024, 924), (400, 620));
-        assert_eq!(p, (812, 900 - 620 - 8));
-    }
-    #[test]
-    fn icon_anchor_keeps_negative_monitor_coordinates() {
-        let work = rect(-1920, 0, 0, 1032);
-        let b = popup_bounds_at(work, Anchor::Icon(rect(-40, 1032, -16, 1080)), 1.0);
-        assert_eq!(b.position, (-400, 584));
-    }
     #[test]
     fn tool_style_sets_toolwindow_and_clears_appwindow() {
         const TOOL: u32 = 0x80;
@@ -628,23 +375,6 @@ mod tests {
         assert_eq!(tool_window_style(APP | 0x8, TOOL, APP), TOOL | 0x8);
         assert_eq!(tool_window_style(TOOL, TOOL, APP), TOOL);
         assert_eq!(tool_window_style(0, TOOL, APP), TOOL);
-    }
-    #[test]
-    fn picks_nearest_tray_icon_size() {
-        assert_eq!(pick_icon_size(96), 16);
-        assert_eq!(pick_icon_size(120), 20);
-        assert_eq!(pick_icon_size(144), 24);
-        assert_eq!(pick_icon_size(168), 32);
-        assert_eq!(pick_icon_size(192), 32);
-        assert_eq!(pick_icon_size(480), 32);
-        assert_eq!(pick_icon_size(0), 16);
-    }
-    #[test]
-    fn picks_tray_icon_size_for_small_icon_metric() {
-        for (metric, want) in [(16, 16), (20, 20), (24, 24), (32, 32), (40, 32), (48, 32)] {
-            assert_eq!(pick_icon_px(metric), want, "SM_CXSMICON {metric}");
-        }
-        assert_eq!(pick_icon_px(22), 24);
     }
     #[test]
     fn startup_approved_byte_patterns() {
@@ -708,7 +438,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod wait_tests {
     use super::wait_for_process_exit;
     use std::{

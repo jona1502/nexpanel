@@ -1,6 +1,6 @@
 use crate::{
     config::{self, Config},
-    platform,
+    platform::{Autostart, AutostartState, SystemAutostart},
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 pub enum Command {
@@ -14,6 +14,24 @@ pub struct Snapshot {
     pub blocked: bool,
     /// Shown below the autostart toggle; empty when there is nothing to explain.
     pub autostart_hint: String,
+}
+/// Counts commands sent to the worker that have not been answered by a snapshot yet, so the
+/// UI can ignore snapshots that are already outdated.
+#[derive(Default)]
+pub struct Outstanding(std::cell::Cell<u32>);
+impl Outstanding {
+    /// One more command is on its way.
+    pub fn sent(&self) {
+        self.0.set(self.0.get().saturating_add(1));
+    }
+    /// `count` snapshots were drained at once; true if the newest of them is current
+    /// (no command is left unanswered).
+    pub fn arrived(&self, count: usize) -> bool {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let rest = self.0.get().saturating_sub(count);
+        self.0.set(rest);
+        rest == 0
+    }
 }
 pub fn spawn() -> (
     Sender<Command>,
@@ -41,7 +59,7 @@ fn spawn_with_path(
         let mut error=loaded.as_ref().err().map(|e|format!("Einstellungen nicht geladen: {e}. Datei bleibt erhalten. Zum Ersetzen zurücksetzen.")).unwrap_or_default();
         let mut current = loaded.unwrap_or_default();
         let mut hint = "";
-        match platform::read_autostart_state() {
+        match SystemAutostart::state() {
             Ok(state) => {
                 current.autostart = state.is_on();
                 hint = autostart_hint(state);
@@ -89,13 +107,13 @@ fn spawn_with_path(
             let mut next_hint = hint;
             let result = (|| {
                 let previous = if changed {
-                    Some(platform::autostart_value()?)
+                    Some(SystemAutostart::saved()?)
                 } else {
                     None
                 };
                 if changed {
-                    platform::write_autostart(next.autostart)?;
-                    let state = platform::read_autostart_state();
+                    SystemAutostart::write(next.autostart)?;
+                    let state = SystemAutostart::state();
                     if let Ok(state) = &state {
                         next_hint = autostart_hint(*state);
                     }
@@ -106,9 +124,9 @@ fn spawn_with_path(
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
                 if let Err(e) = save_file(p, &next, blocked, reset) {
                     if let Some(previous) = previous
-                        && let Err(rollback) = platform::restore_autostart(previous)
+                        && let Err(rollback) = SystemAutostart::restore(previous)
                     {
-                        if let Ok(actual) = platform::read_autostart() {
+                        if let Ok(actual) = SystemAutostart::read() {
                             current.autostart = actual;
                         }
                         return Err(std::io::Error::other(format!(
@@ -149,14 +167,14 @@ fn spawn_with_path(
 }
 
 /// Autostart value to keep after writing the Run value: what Windows will actually do, so the
-/// toggle matches `read_autostart` (a Task Manager block keeps it off).
-fn applied_autostart(requested: bool, state: std::io::Result<platform::AutostartState>) -> bool {
-    state.map_or(requested, platform::AutostartState::is_on)
+/// toggle matches `Autostart::read` (a Task Manager block keeps it off).
+fn applied_autostart(requested: bool, state: std::io::Result<AutostartState>) -> bool {
+    state.map_or(requested, AutostartState::is_on)
 }
 /// NexPanel never overrides the user's Task Manager choice; it only points to it.
-fn autostart_hint(state: platform::AutostartState) -> &'static str {
+fn autostart_hint(state: AutostartState) -> &'static str {
     match state {
-        platform::AutostartState::DisabledInTaskManager => {
+        AutostartState::DisabledInTaskManager => {
             "Autostart ist im Task-Manager deaktiviert. Dort unter „Autostart-Apps“ wieder aktivieren."
         }
         _ => "",
@@ -232,7 +250,7 @@ mod tests {
     }
     #[test]
     fn toggle_follows_effective_autostart_after_write() {
-        use platform::AutostartState::*;
+        use AutostartState::*;
         assert!(applied_autostart(true, Ok(On)));
         // Task Manager still blocks it: the toggle must not claim it is active.
         assert!(!applied_autostart(true, Ok(DisabledInTaskManager)));
@@ -243,7 +261,7 @@ mod tests {
     }
     #[test]
     fn hint_only_when_task_manager_blocks_autostart() {
-        use platform::AutostartState::*;
+        use AutostartState::*;
         assert!(autostart_hint(DisabledInTaskManager).contains("Task-Manager"));
         assert_eq!(autostart_hint(On), "");
         assert_eq!(autostart_hint(Off), "");
@@ -253,5 +271,30 @@ mod tests {
         assert!(!may_save(true, false));
         assert!(may_save(true, true));
         assert!(may_save(false, false));
+    }
+}
+
+#[cfg(test)]
+mod outstanding_tests {
+    use super::*;
+    #[test]
+    fn snapshot_is_current_only_when_nothing_newer_is_outstanding() {
+        let o = Outstanding::default();
+        assert!(o.arrived(1), "first snapshot answers no command");
+        o.sent();
+        o.sent();
+        assert!(!o.arrived(1), "answer to the first of two commands");
+        assert!(o.arrived(1));
+        o.sent();
+        o.sent();
+        o.sent();
+        assert!(
+            o.arrived(3),
+            "several drained at once: the newest is current"
+        );
+        o.sent();
+        o.sent();
+        assert!(!o.arrived(1));
+        assert!(o.arrived(5), "surplus saturates at zero");
     }
 }

@@ -10,6 +10,8 @@ struct Entry {
     subtitle: &'static str,
     /// Lowercase aliases (DE + EN).
     aliases: &'static [&'static str],
+    /// More lowercase aliases that name the operating system (`platform::UI`).
+    system_aliases: &'static [&'static str],
 }
 
 const ENTRIES: &[Entry] = &[
@@ -27,6 +29,7 @@ const ENTRIES: &[Entry] = &[
             "optionen",
             "konfiguration",
         ],
+        system_aliases: &[],
     },
     Entry {
         command: NexCommand::Quit,
@@ -41,19 +44,15 @@ const ENTRIES: &[Entry] = &[
             "schliessen",
             "schlie\u{00df}en",
         ],
+        system_aliases: &[],
     },
     Entry {
         command: NexCommand::ToggleAutostart,
         id: "cmd:autostart",
         title: "Autostart",
-        subtitle: "Toggle start with Windows",
-        aliases: &[
-            "autostart",
-            "startup",
-            "start with windows",
-            "windows-start",
-            "systemstart",
-        ],
+        subtitle: crate::platform::UI.autostart_command,
+        aliases: &["autostart", "startup", "systemstart"],
+        system_aliases: crate::platform::UI.autostart_aliases,
     },
 ];
 
@@ -100,6 +99,7 @@ impl SearchProvider for CommandProvider {
                 let score = e
                     .aliases
                     .iter()
+                    .chain(e.system_aliases)
                     .filter_map(|a| score_alias(&input, a))
                     .fold(None, |best: Option<f32>, s| {
                         Some(best.map_or(s, |b| b.max(s)))
@@ -169,7 +169,8 @@ mod tests {
 
     #[test]
     fn fuzzy_subsequence() {
-        assert_eq!(cmds("stg"), [NexCommand::OpenSettings]);
+        // Not "stg": it is also a subsequence of the Linux alias "start at login".
+        assert_eq!(cmds("stngs"), [NexCommand::OpenSettings]);
         assert_eq!(cmds("atstrt"), [NexCommand::ToggleAutostart]);
     }
 
@@ -177,6 +178,24 @@ mod tests {
     fn fuzzy_needs_three_chars() {
         // "st" is a prefix of "startup" but "sg" (2 chars, non-prefix) must not fuzzy match.
         assert!(CommandProvider.query("sg").is_empty());
+    }
+
+    #[test]
+    fn autostart_wording_follows_the_system() {
+        let hit = &CommandProvider.query("autostart")[0];
+        assert_eq!(hit.subtitle, crate::platform::UI.autostart_command);
+        for alias in crate::platform::UI.autostart_aliases {
+            assert_eq!(cmds(alias), [NexCommand::ToggleAutostart], "{alias}");
+        }
+        // Only the aliases of the own system match; the other system's wording does not.
+        let foreign = if cfg!(windows) {
+            "start at login"
+        } else {
+            "start with windows"
+        };
+        assert!(cmds(foreign).is_empty(), "{foreign}");
+        #[cfg(not(windows))]
+        assert!(!hit.subtitle.contains("Windows"));
     }
 
     #[test]

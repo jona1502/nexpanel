@@ -4,6 +4,7 @@
 // (`DropdownList`, placed last in the window so it overlays everything).
 
 import { ScrollView } from "std-widgets.slint";
+import { Platform } from "platform.slint";
 
 // The closed field. Parent owns `open` and shows a `DropdownList` when it is true.
 export component Dropdown inherits Rectangle {
@@ -37,7 +38,7 @@ export component Dropdown inherits Rectangle {
         width: parent.width - self.x - 24px;
         text: root.model[root.current-index];
         color: #f3f4f8;
-        font-family: "Segoe UI";
+        font-family: Platform.font-family;
         font-size: 13px;
         vertical-alignment: center;
         overflow: elide;
@@ -158,7 +159,7 @@ export component DropdownList inherits Rectangle {
                         width: parent.width - self.x - 8px;
                         text: item;
                         color: i == root.current-index ? #809cff : #f3f4f8;
-                        font-family: "Segoe UI";
+                        font-family: Platform.font-family;
                         font-size: 13px;
                         vertical-alignment: center;
                         overflow: elide;

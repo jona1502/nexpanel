@@ -175,12 +175,9 @@ fn needs_rotation(len: u64) -> bool {
     len > MAX_LOG_BYTES
 }
 
-/// `%LOCALAPPDATA%\NexPanel\logs`, next to `settings.json`.
+/// `%LOCALAPPDATA%\NexPanel\logs` on Windows, `$XDG_STATE_HOME/nexpanel/logs` elsewhere.
 pub fn log_dir() -> Option<PathBuf> {
-    crate::config::default_path()
-        .ok()?
-        .parent()
-        .map(|dir| dir.join("logs"))
+    crate::config::default_log_dir().ok()
 }
 
 fn open_log(dir: &Path) -> std::io::Result<File> {

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.4
+Name=NexPanel
+GenericName=Systemsteuerung
+Comment=Lautstärke, Helligkeit, Timer und Suche im Tray
+Keywords=Lautstärke;Helligkeit;Timer;Stoppuhr;Tray;Panel;NexSearch;
+# Installed as is by the .deb. install.sh of the tarball replaces the Exec line with the
+# absolute, quoted path of the binary it installed (a user install is rarely in the launcher's PATH).
+Exec=nexpanel
+Icon=nexpanel
+Terminal=false
+Categories=Utility;
+StartupNotify=false

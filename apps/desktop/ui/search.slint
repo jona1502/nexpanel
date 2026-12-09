@@ -1,5 +1,6 @@
 // NexSearch window. Design tokens as in main.slint: bg #181a20, surface #252832,
 // border #343640, text #f3f4f8, muted #979eaf. Heights/width mirror `search_window.rs`.
+import { Platform } from "platform.slint";
 export struct SearchItem { title:string, subtitle:string, glyph:string, hint:string }
 
 component ResultRow inherits Rectangle {
@@ -25,7 +26,7 @@ component ResultRow inherits Rectangle {
 
 export component SearchWindow inherits Window {
  title:"NexSearch"; no-frame:true; always-on-top:true; background:#181a20;
- default-font-family:"Segoe UI"; default-font-size:14px;
+ default-font-family:Platform.font-family; default-font-size:14px;
  preferred-width:640px; min-width:640px; max-width:640px;
  preferred-height:root.win-height; min-height:root.win-height; max-height:root.win-height;
  // Logical height; Rust computes it from the row count (`search_window::window_height`).

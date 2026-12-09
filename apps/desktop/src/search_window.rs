@@ -185,10 +185,10 @@ pub fn core_engine() -> SearchEngine {
 }
 
 /// The engine of the running app. Providers are not `Send`, so call this on the thread that
-/// queries it. Starts the Start menu index thread.
+/// queries it. Starts the app index thread (Start menu on Windows, `.desktop` files on Linux).
 pub fn build_engine() -> SearchEngine {
     let mut engine = core_engine();
-    engine.add_provider(Box::new(LauncherProvider::start_menu()));
+    engine.add_provider(Box::new(LauncherProvider::system_apps()));
     engine
 }
 
@@ -404,15 +404,22 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+// The pure placement decisions moved to `platform::placement`: the tray popup shares them.
+#[cfg(target_os = "linux")]
+pub use linux::{copy_text, launch, place_on_cursor_monitor};
+
+// Systems without a backend.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn place_on_cursor_monitor(_: &slint::Window, _: f32, _: SearchPosition) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn launch(_: &Path) -> Result<(), String> {
-    Err("Starten benötigt Windows".into())
+    Err("Starten wird auf diesem System nicht unterstützt".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn copy_text(_: &str) -> Result<(), String> {
-    Err("Zwischenablage benötigt Windows".into())
+    Err("Zwischenablage wird auf diesem System nicht unterstützt".into())
 }
 
 #[cfg(test)]

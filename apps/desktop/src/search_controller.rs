@@ -294,6 +294,7 @@ impl SearchController {
     /// `run_command` performs NexPanel commands (open settings, quit, toggle autostart).
     pub fn new(run_command: Rc<dyn Fn(NexCommand)>) -> Result<Self, slint::PlatformError> {
         let win = SearchWindow::new()?;
+        crate::apply_platform_strings(win.global::<crate::Platform>());
         let (tx, rx) = mpsc::channel();
         let seq = Arc::new(AtomicU64::new(0));
         let mailbox: Mailbox = Arc::default();
@@ -413,6 +414,12 @@ impl SearchController {
             self.state.show(&self.win, accent, animations, position);
         }
     }
+
+    /// Closes the window if it is open and drops answers still in flight (NexSearch switched
+    /// off). Harmless while hidden.
+    pub fn close(&self) {
+        self.state.hide(&self.win);
+    }
 }
 
 #[cfg(test)]
@@ -447,9 +454,9 @@ mod tests {
         let ui: String = include_str!("../ui/main.slint")
             .split_whitespace()
             .collect();
-        let hotkeys: Vec<String> = nexpanel::config::SearchHotkey::ALL
+        let hotkeys: Vec<String> = nexpanel::config::SearchHotkey::WINDOWS
             .iter()
-            .map(|h| format!("\"{}\"", h.hotkey().label()))
+            .map(|h| format!("\"{}\"", h.hotkey().label_with("Win")))
             .collect();
         assert!(
             ui.contains(&format!("hotkey-names:[{}];", hotkeys.join(","))),

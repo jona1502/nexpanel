@@ -1,0 +1,102 @@
+//! Linux side of the NexSearch window: starting an app from its `.desktop` file, the clipboard
+//! and the placement. The decisions are pure and tested in `nexsearch::desktop_source` and
+//! `placement`; this module only does the system calls.
+use super::window_bounds;
+use crate::{
+    config::SearchPosition,
+    nexsearch::{desktop_entry, desktop_source},
+    platform::{placement, x11},
+};
+use std::{cell::RefCell, os::unix::process::CommandExt, path::Path, process::Stdio};
+
+/// Starts the application of the `.desktop` file `path`: the `Exec` line without a shell
+/// (see `desktop_entry`), detached into its own process group so closing NexPanel or a Ctrl+C in
+/// the terminal that started it does not reach the app, with the standard streams closed. The
+/// exit of the app is only logged; a failing start is the returned error.
+pub fn launch(path: &Path) -> Result<(), String> {
+    let locales = desktop_entry::locales_from_env(|name| std::env::var(name).ok());
+    let mut plan = desktop_source::plan_from_file(path, &locales)?;
+    // A `Path=` that does not exist would fail the start; the app may not need it.
+    plan.working_dir = plan.working_dir.filter(|dir| Path::new(dir).is_dir());
+    let program = plan.argv[0].clone();
+    let mut command = desktop_source::command(&plan);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{program}: {error}"))?;
+    // Collects the exit status so the child does not stay a zombie for as long as NexPanel runs.
+    let reaper = std::thread::Builder::new()
+        .name("nexpanel-launch".into())
+        .stack_size(64 * 1024)
+        .spawn(move || match child.wait() {
+            Ok(status) if !status.success() => {
+                log::warn!("{program} beendet mit {status}");
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("{program}: Warten fehlgeschlagen: {error}"),
+        });
+    if let Err(error) = reaper {
+        // The app runs; only its exit status is never collected.
+        log::warn!("Launch-Thread nicht startbar: {error}");
+    }
+    Ok(())
+}
+
+thread_local! {
+    /// One connection for the whole session: on X11 the clipboard content is served by this
+    /// process, so it must stay alive after `copy_text` returns (arboard keeps a server thread
+    /// behind it and hands the text to a clipboard manager when it is dropped).
+    static CLIPBOARD: RefCell<Option<arboard::Clipboard>> = const { RefCell::new(None) };
+}
+
+/// Puts `text` on the clipboard. Call it on the UI thread.
+pub fn copy_text(text: &str) -> Result<(), String> {
+    CLIPBOARD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
+        }
+        let clipboard = slot.as_mut().ok_or("Zwischenablage nicht verfügbar")?;
+        clipboard
+            .set_text(text.to_owned())
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// Centres `window` (physical pixels, the scale of the monitor under the pointer) like
+/// [`window_bounds`] says. Without a pointer position the primary monitor is used. Cheap and
+/// idempotent: call it before and after the first show. A Wayland compositor ignores positions
+/// (the window runs through XWayland, where they work).
+pub fn place_on_cursor_monitor(
+    window: &slint::Window,
+    logical_height: f32,
+    position: SearchPosition,
+) {
+    use slint::winit_030::WinitWindowAccessor;
+    let Some((monitors, primary)) = x11::monitors(window) else {
+        return;
+    };
+    let x = x11::query();
+    let Some((work, scale)) = placement::target(&monitors, x.pointer, primary, x.workarea) else {
+        return;
+    };
+    let bounds = window_bounds(work, scale, position);
+    let height = (f64::from(logical_height) * scale).round().max(1.0) as u32;
+    let size = slint::PhysicalSize::new(bounds.physical_width, height);
+    if window.size() != size {
+        window.set_size(size);
+    }
+    window.with_winit_window(|native| {
+        let desired = slint::winit_030::winit::dpi::PhysicalPosition::new(
+            bounds.position.0,
+            bounds.position.1,
+        );
+        if native.outer_position().ok() != Some(desired) {
+            native.set_outer_position(desired);
+        }
+    });
+}

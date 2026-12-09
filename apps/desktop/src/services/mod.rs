@@ -92,5 +92,6 @@ pub enum AudioCommand {
 }
 
 pub mod audio;
+// Windows and Linux have a backend; the Windows-only DDC helpers carry their own allow.
 pub mod display;
 pub mod system;

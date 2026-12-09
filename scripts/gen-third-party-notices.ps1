@@ -1,14 +1,14 @@
 [CmdletBinding()]
-param([string]$OutFile)
+param([string]$OutFile, [string]$Target = 'x86_64-pc-windows-msvc')
 # Erzeugt THIRD-PARTY-NOTICES.md aus der aufgeloesten Normal-Abhaengigkeitsliste von apps/desktop
-# (Ziel x86_64-pc-windows-msvc). Nutzt nur `cargo metadata` (kompiliert nichts) und die Crate-Quellen
+# (Ziel -Target, Standard x86_64-pc-windows-msvc; das Linux-Paket nutzt x86_64-unknown-linux-gnu). Nutzt nur `cargo metadata` (kompiliert nichts) und die Crate-Quellen
 # in der lokalen Cargo-Registry (zuvor per cargo fetch/build vorhanden).
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutFile) { $OutFile = Join-Path $repo 'dist/THIRD-PARTY-NOTICES.md' }
 Push-Location $repo
 try {
-  $json = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc
+  $json = cargo metadata --format-version 1 --locked --filter-platform $Target
   if ($LASTEXITCODE -ne 0) { throw 'cargo metadata fehlgeschlagen.' }
   $meta = ($json -join "`n") | ConvertFrom-Json
 } finally { Pop-Location }
@@ -60,7 +60,7 @@ $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('- Slint wird unter der Slint Royalty-free License 2.0 verwendet; die geforderte AboutSlint-Namensnennung steht in Einstellungen > "Ueber NexPanel". Details: docs/licensing.md im Repository.')
 [void]$sb.AppendLine('- Windows-Systemschriften (z. B. Segoe UI) werden nicht mitgeliefert oder weiterverteilt.')
 [void]$sb.AppendLine()
-[void]$sb.AppendLine("Die folgende Liste umfasst $(@($crates).Count) Rust-Crates (normale Abhaengigkeiten von apps/desktop, Ziel x86_64-pc-windows-msvc, aus Cargo.lock aufgeloest). Sie ist eine konservative Obergrenze der tatsaechlich gelinkten Crates.")
+[void]$sb.AppendLine("Die folgende Liste umfasst $(@($crates).Count) Rust-Crates (normale Abhaengigkeiten von apps/desktop, Ziel $Target, aus Cargo.lock aufgeloest). Sie ist eine konservative Obergrenze der tatsaechlich gelinkten Crates.")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine('## Crates')
 [void]$sb.AppendLine()

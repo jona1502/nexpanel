@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NexPanel app icon. Vector source of the PNGs in packaging/linux/icons/hicolor/NxN and of the tray icons
+     (same "N" as assets/tray-32.png, redrawn on a 32 unit grid). Regenerate the PNGs with
+     scripts/gen-linux-icons.py after changing this file. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="6" fill="#20273c"/>
+  <path d="M7 3H8L21 17V8H25V29H24.5L11 13.5V24H7Z" fill="#86a6ff"/>
+</svg>

@@ -3,12 +3,13 @@ use nexpanel::{
     accent,
     config::{Accent, Config, SearchHotkey, SearchPosition},
     hotkey::{Hotkey, HotkeyManager, HotkeyStatus, SystemHotkey},
+    hotkey_sync::{HotkeyControl, Want},
     meter,
     nexsearch::NexCommand,
-    platform,
+    platform::{self, Autostart, Notifier, SingleInstance, SystemAutostart, SystemNotifier},
     popup_state::{Action, Event, Popup, State},
     services::{self, AudioCommand, DisplayCommand, system::SystemCommand},
-    settings_worker::{self, Command},
+    settings_worker::{self, Command, Outstanding},
     time_input::TimeInput,
     time_tools::{Countdown, Stopwatch},
     tray::{self, TrayEvent},
@@ -20,13 +21,13 @@ use nexpanel::{
     },
 };
 use slint::{
-    ComponentHandle, Model, ModelRc, VecModel,
+    ComponentHandle, Model, ModelRc, SharedString, VecModel,
     winit_030::{EventResult, WinitWindowAccessor, winit},
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{atomic::Ordering, mpsc::Sender},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 slint::include_modules!();
@@ -98,13 +99,13 @@ fn sanitize_tab(tab: u8) -> i32 {
 }
 /// Persist the current tab through the settings worker if it changed since the last save.
 /// Never saves before the first snapshot or while the file is blocked (corrupt).
-fn save_tab_if_changed(app: &MainWindow, tx: &Sender<Command>, saved: &Cell<i32>) {
+fn save_tab_if_changed(app: &MainWindow, send: &dyn Fn(Command), saved: &Cell<i32>) {
     let tab = app.get_tab();
     if tab == saved.get() || !app.get_settings_ready() || app.get_settings_blocked() {
         return;
     }
     saved.set(tab);
-    let _ = tx.send(Command::Save(config_from(app)));
+    send(Command::Save(config_from(app)));
 }
 fn capture_name(tab: usize) -> &'static str {
     [
@@ -193,8 +194,8 @@ fn expiry_delay(running: bool, remaining_ms: u64) -> Option<Duration> {
     // +10 ms so the wake-up never lands before the deadline (poll_expired needs `now >= end`).
     running.then(|| Duration::from_millis(remaining_ms.saturating_add(10)))
 }
-/// Applies the hotkey chosen in the settings (registers or re-registers it).
-type HotkeySync = Rc<dyn Fn(&MainWindow, SearchHotkey)>;
+/// Brings the hotkey registration in line with the NexSearch switch and the chosen hotkey.
+type HotkeySync = Rc<dyn Fn(&MainWindow, Want)>;
 type TickBody = Rc<RefCell<Box<dyn FnMut()>>>;
 /// Runs the tick now (no-op while it is already running).
 fn wake(body: &TickBody) {
@@ -240,7 +241,7 @@ fn update_timers(
         if !a.window().is_visible() {
             a.set_tab(TAB_TIMER);
         }
-        if !tray::notify("NexPanel", "Timer abgelaufen") {
+        if !SystemNotifier::notify("NexPanel", "Timer abgelaufen") {
             platform::alarm();
         }
     }
@@ -320,6 +321,7 @@ fn config_from(app: &MainWindow) -> Config {
         close_on_focus_loss: app.get_focus_close(),
         linked_displays: app.get_linked(),
         autostart: app.get_autostart(),
+        search_enabled: app.get_search_enabled(),
         search_hotkey: SearchHotkey::from_index(app.get_hotkey_index()),
         search_position: SearchPosition::from_index(app.get_position_index()),
         auto_update_check: app.get_auto_update_check(),
@@ -340,6 +342,16 @@ fn accent_dots(custom: Option<&str>) -> Vec<slint::Color> {
         })
         .collect()
 }
+/// Gives a window the wording and font of this operating system (`ui/platform.slint`). Every
+/// window has its own copy of the global, so each one calls this.
+pub(crate) fn apply_platform_strings(platform: Platform<'_>) {
+    let strings = platform::UI;
+    platform.set_font_family(strings.font_family.into());
+    platform.set_autostart_label(strings.autostart.into());
+    platform.set_os_name(strings.os_name.into());
+    platform.set_brightness_hint(strings.brightness_hint.into());
+    platform.set_updater_available(strings.updater);
+}
 fn set_accent_dots(app: &MainWindow, custom: Option<&str>) {
     app.set_accent_dots(ModelRc::new(VecModel::from(accent_dots(custom))));
 }
@@ -356,6 +368,7 @@ fn apply_config(app: &MainWindow, c: &Config) {
     app.set_focus_close(c.close_on_focus_loss);
     app.set_linked(c.linked_displays);
     app.set_autostart(c.autostart);
+    app.set_search_enabled(c.search_enabled);
     app.set_hotkey_index(c.search_hotkey.index() as i32);
     app.set_position_index(c.search_position.index() as i32);
     app.set_auto_update_check(c.auto_update_check);
@@ -384,6 +397,23 @@ fn apply_countdown_action(
         }
         timer.start(now);
     }
+}
+/// winit 0.30 has no environment variable for the backend (`WINIT_UNIX_BACKEND` was removed in
+/// 0.29, it only looks at `WAYLAND_DISPLAY` first and `DISPLAY` second). v1 runs on X11, also in a
+/// Wayland session through XWayland (the hotkey grab and the popup placement need X11), so the
+/// event loop is told to use it. Without an X server the default stays and the missing hotkey is
+/// reported by the settings tab.
+#[cfg(target_os = "linux")]
+fn x11_event_loop_builder() -> Option<slint::winit_030::EventLoopBuilder> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    if !platform::force_x11(std::env::var_os("DISPLAY").as_deref()) {
+        log::info!("Kein DISPLAY gesetzt, Fenster-Backend wird nicht erzwungen");
+        return None;
+    }
+    let mut builder =
+        winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+    builder.with_x11();
+    Some(builder)
 }
 fn start_logging(args: &[String]) {
     nexpanel::logging::init();
@@ -423,7 +453,11 @@ fn report_startup_error(message: &str) {
         );
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn report_startup_error(message: &str) {
+    platform::report_startup_error(message);
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn report_startup_error(message: &str) {
     eprintln!("{message}");
 }
@@ -454,7 +488,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(c) => println!("Konfiguration: {c:?}"),
             Err(e) => println!("Konfigurationsfehler (unverändert): {e}"),
         };
-        println!("Autostart (gelesen): {:?}", platform::read_autostart());
+        println!("Autostart (gelesen): {:?}", SystemAutostart::read());
         return Ok(());
     }
     // Started by the updater: the old instance still holds the single-instance mutex until it
@@ -464,7 +498,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         platform::wait_for_process_exit(pid, Duration::from_secs(15));
     }
-    #[cfg(windows)]
     let instance = if capture_mode {
         None
     } else {
@@ -478,7 +511,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(mode, Mode::Normal(_)) {
         start_logging(&args);
     }
-    slint::BackendSelector::new()
+    let selector = slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
@@ -491,23 +524,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 attributes
             }
-        })
-        .select()
-        .map_err(startup_error(
-            "Fenster-Backend nicht verfügbar",
-            capture_mode,
-        ))?;
+        });
+    #[cfg(target_os = "linux")]
+    let selector = match x11_event_loop_builder() {
+        Some(builder) => selector.with_winit_event_loop_builder(builder),
+        None => selector,
+    };
+    selector.select().map_err(startup_error(
+        "Fenster-Backend nicht verfügbar",
+        capture_mode,
+    ))?;
     let app = MainWindow::new().map_err(startup_error(
         "Fenster konnte nicht erstellt werden",
         capture_mode,
     ))?;
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
+    apply_platform_strings(app.global::<Platform>());
+    app.set_hotkey_names(ModelRc::new(VecModel::from(
+        SearchHotkey::ALL
+            .iter()
+            .map(|h| SharedString::from(h.hotkey().label()))
+            .collect::<Vec<_>>(),
+    )));
     let (dtx, drx, display_crashed) = services::display::spawn();
     let (atx, arx, audio_peaks, audio_crashed) = services::audio::spawn();
     let (ytx, yrx, system_crashed) = services::system::spawn();
     let (stx, srx, settings_thread) = settings_worker::spawn();
+    // Every Save/Reset goes through here so the tick can tell which snapshot is current;
+    // only `Shutdown` is sent on `stx` directly.
+    let outstanding = Rc::new(Outstanding::default());
+    let send_settings: Rc<dyn Fn(Command)> = Rc::new({
+        let (tx, outstanding) = (stx.clone(), outstanding.clone());
+        move |command| {
+            if tx.send(command).is_ok() {
+                outstanding.sent();
+            }
+        }
+    });
     // Update worker: network and installation never run on the UI thread. Not in capture mode.
-    let updates = (!capture_mode).then(|| {
+    // Linux has no in-app updater in v1 (package manager or manual reinstall): no worker, no
+    // checks, and the settings tab hides the card (`Platform.updater-available`).
+    let updates = (!capture_mode && platform::UI.updater).then(|| {
         update_worker::spawn(
             Version::parse(update::CURRENT_VERSION).expect("package version is valid semver"),
             true,
@@ -635,7 +692,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_command: Rc<dyn Fn(NexCommand)> = Rc::new({
         let weak = app.as_weak();
         let popup = popup.clone();
-        let quit_tx = stx.clone();
+        let send_settings = send_settings.clone();
         let saved_tab = saved_tab.clone();
         move |command| {
             let Some(app) = weak.upgrade() else {
@@ -656,7 +713,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 NexCommand::Quit => {
                     if !capture_mode {
-                        save_tab_if_changed(&app, &quit_tx, &saved_tab);
+                        save_tab_if_changed(&app, &*send_settings, &saved_tab);
                     }
                     let _ = slint::quit_event_loop();
                 }
@@ -736,10 +793,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The hotkey is registered once the settings snapshot says which one the user chose
     // (`sync_hotkey`); changing it later re-registers at runtime without a restart.
     let hotkey: Rc<RefCell<Option<HotkeyManager<SystemHotkey>>>> = Rc::default();
+    // Mirrors `HotkeyControl::accepts_hotkey`, set on the UI thread right after every sync: a
+    // WM_HOTKEY already queued when the switch goes off runs later on the same thread and sees it.
+    let search_gate = Rc::new(Cell::new(false));
+    // Only logged here; the hint is set by the sync effect, and only while the switch is on.
+    let mut window_error = None::<HotkeyStatus>;
     if let Some(search) = &search {
         let handler = Box::new({
-            let (weak, search) = (app.as_weak(), search.clone());
+            let (weak, search, gate) = (app.as_weak(), search.clone(), search_gate.clone());
             move || {
+                if !gate.get() {
+                    return;
+                }
                 if let Some(app) = weak.upgrade() {
                     search.toggle(
                         app.get_accent(),
@@ -755,33 +820,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(error) => {
                 log::error!("Hotkey-Fenster konnte nicht erstellt werden: {error}");
-                let status = HotkeyStatus::from(error);
-                app.set_hotkey_status(status.message(&Hotkey::ALT_SPACE).as_str().into());
-                app.set_hotkey_warning(true);
+                window_error = Some(HotkeyStatus::from(error));
             }
         }
     }
     let sync_hotkey: HotkeySync = Rc::new({
-        let hotkey = hotkey.clone();
-        let applied = Cell::new(None::<SearchHotkey>);
-        move |app, choice| {
+        let (hotkey, search, gate) = (hotkey.clone(), search.clone(), search_gate.clone());
+        let control = RefCell::new(HotkeyControl::default());
+        move |app, want| {
             // Only a changed choice (or the first one) registers: saving unrelated settings must
-            // neither retry a conflicting hotkey nor show its balloon again.
-            if applied.replace(Some(choice)) == Some(choice) {
-                return;
-            }
-            let mut guard = hotkey.borrow_mut();
-            let Some(manager) = guard.as_mut() else {
+            // neither retry a conflicting hotkey nor show its balloon again (`hotkey_sync::decide`).
+            let (effect, accepts) = {
+                let mut manager = hotkey.borrow_mut();
+                let mut control = control.borrow_mut();
+                let effect = control.sync(manager.as_mut(), window_error, want);
+                (effect, control.accepts_hotkey())
+            };
+            gate.set(accepts);
+            let Some(effect) = effect else {
                 return;
             };
-            let status = manager.set_hotkey(choice.hotkey());
-            let message = manager.message();
-            app.set_hotkey_status(message.as_str().into());
-            app.set_hotkey_warning(status.is_problem());
-            if status.is_problem() {
+            app.set_hotkey_status(effect.status.as_str().into());
+            app.set_hotkey_warning(effect.warning);
+            if effect.released
+                && let Some(search) = &search
+            {
+                search.close();
+            }
+            if let Some(text) = &effect.balloon {
                 // One balloon so the user learns that the hotkey is missing; the settings tab
                 // keeps the explanation.
-                tray::notify("NexPanel", &message);
+                SystemNotifier::notify("NexPanel", text);
             }
         }
     });
@@ -855,7 +924,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     app.on_save_settings({
-        let tx = stx.clone();
+        let send = send_settings.clone();
         let weak = app.as_weak();
         let sync_hotkey = sync_hotkey.clone();
         move || {
@@ -865,8 +934,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(a) = weak.upgrade()
                 && a.get_settings_ready()
             {
-                let _ = tx.send(Command::Save(config_from(&a)));
-                sync_hotkey(&a, SearchHotkey::from_index(a.get_hotkey_index()));
+                send(Command::Save(config_from(&a)));
+                sync_hotkey(
+                    &a,
+                    Want {
+                        enabled: a.get_search_enabled(),
+                        hotkey: SearchHotkey::from_index(a.get_hotkey_index()),
+                        user_action: true,
+                    },
+                );
             }
         }
     });
@@ -895,25 +971,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     app.on_reset_settings({
-        let tx = stx.clone();
+        let send = send_settings.clone();
         move || {
             if capture_mode {
                 return;
             }
-            let _ = tx.send(Command::Reset);
+            send(Command::Reset);
         }
     });
     // Manual and scheduled checks share this path: remember the attempt (also persisted in
     // settings.json) so a failing or offline check is not repeated more than once per 24 h.
     let check_updates: Rc<dyn Fn(&MainWindow)> = Rc::new({
-        let (tx, settings_tx) = (update_tx.clone(), stx.clone());
+        let (tx, settings_tx) = (update_tx.clone(), send_settings.clone());
         move |app| {
             let Some(tx) = &tx else {
                 return;
             };
             LAST_UPDATE_CHECK.store(schedule::unix_now(), Ordering::Relaxed);
             if app.get_settings_ready() && !app.get_settings_blocked() {
-                let _ = settings_tx.send(Command::Save(config_from(app)));
+                settings_tx(Command::Save(config_from(app)));
             }
             let _ = tx.send(UpdateCommand::Check);
         }
@@ -1060,7 +1136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tick_sync_hotkey = sync_hotkey.clone();
     let tick_update_check = check_updates.clone();
     let tick_app_command = app_command.clone();
-    let tab_tx = stx.clone();
+    let tab_send = send_settings.clone();
     let mut visible = None;
     let mut meter_active = None;
     let mut crash_shown = (false, false, false);
@@ -1158,9 +1234,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 crash_shown.2 = true;
                 a.set_system_status("System-Dienst abgestürzt – siehe Log".into());
             }
-            if let Some(s) = srx.try_iter().last() {
+            // Several snapshots can wait at once; only the newest counts, and only if no command
+            // is still unanswered (its snapshot follows). An older one would set the switch back
+            // and the next save of another setting would store that stale value.
+            let drained = srx.try_iter().collect::<Vec<_>>();
+            let current = !drained.is_empty() && outstanding.arrived(drained.len());
+            if current && let Some(s) = drained.into_iter().last() {
                 apply_config(&a, &s.config);
-                tick_sync_hotkey(&a, s.config.search_hotkey);
+                tick_sync_hotkey(
+                    &a,
+                    Want {
+                        enabled: s.config.search_enabled,
+                        hotkey: s.config.search_hotkey,
+                        user_action: false,
+                    },
+                );
                 // First snapshot only: restore the remembered tab unless an override
                 // (balloon click, tray "Einstellungen", timer expiry) already chose one.
                 if !tab_restored.replace(true) && !capture_mode {
@@ -1197,7 +1285,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tick_update_check(&a);
                 }
             }
-            #[cfg(windows)]
             if instance.as_ref().is_some_and(|i| i.open_requested()) {
                 dispatch(&a, &tick_popup, Event::ShowRequested, ms());
             }
@@ -1230,7 +1317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = atx.send(AudioCommand::SetActive(active));
                 // Panel just closed: remember the tab (only written if it changed).
                 if !active && !capture_mode {
-                    save_tab_if_changed(&a, &tab_tx, &saved_tab);
+                    save_tab_if_changed(&a, &*tab_send, &saved_tab);
                 }
             }
             // Level meter: measured and polled only while the panel is visible AND the Audio tab is shown.
@@ -1294,7 +1381,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let body = tick_body.clone();
         move || wake(&body)
     });
-    if mode != Mode::Normal(true) {
+    // Without a visible tray icon (vanilla GNOME has no StatusNotifierItem host) the panel is
+    // the only way in: show it even for an autostart with `--background`.
+    let tray_missing = tray.as_ref().is_some_and(|tray| !tray.available());
+    if tray_missing {
+        log::warn!(
+            "Kein sichtbares Tray-Icon: das Panel wird beim Start geöffnet (Tray-Unterstützung des Desktops prüfen, z. B. die AppIndicator-Erweiterung in GNOME)"
+        );
+    }
+    if mode != Mode::Normal(true) || tray_missing {
         dispatch(&app, &popup, Event::ShowRequested, ms());
     }
     let capture_error = Rc::new(RefCell::new(None::<String>));
@@ -1374,6 +1469,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // manager, so take it out explicitly.
     drop(hotkey.borrow_mut().take());
     drop(search);
+    // The non-Windows tray stub has no `Drop`; the Windows host removes its icon on drop.
+    #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
     drop(tray);
     log::info!("Event-Loop beendet, Worker werden gestoppt");
     tick.stop();
@@ -1609,5 +1706,22 @@ mod tests {
         for invalid in [TAB_COUNT as u8, 6, 255] {
             assert_eq!(sanitize_tab(invalid), TAB_AUDIO);
         }
+    }
+    #[test]
+    fn search_switch_leads_the_nexsearch_card_and_locks_its_fields() {
+        let ui: String = include_str!("../ui/main.slint")
+            .split_whitespace()
+            .collect();
+        let switch = ui
+            .find(r#"CheckBox{text:"NexSearchaktivieren";checked<=>root.search-enabled;enabled:root.settings-ready;"#)
+            .expect("switch");
+        assert!(switch < ui.find(r#"Hint{text:"NEXSEARCH-HOTKEY";}"#).unwrap());
+        assert_eq!(
+            ui.matches("enabled:root.settings-ready&&root.search-enabled;toggled")
+                .count(),
+            2,
+            "hotkey and position dropdown"
+        );
+        assert!(ui.contains(r#"ifroot.hotkey-status!=""&&root.search-enabled:Hint"#));
     }
 }

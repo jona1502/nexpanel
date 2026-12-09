@@ -1,6 +1,7 @@
-use crate::hotkey::{Hotkey, MOD_ALT, MOD_CONTROL, MOD_WIN, VK_SPACE};
+use crate::hotkey::{Hotkey, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsString,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -84,18 +85,42 @@ impl Accent {
     }
 }
 /// Global hotkey that opens NexSearch. PowerToys Run and others often own Alt+Space, so there
-/// are alternatives; changing it re-registers at runtime.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// are alternatives; changing it re-registers at runtime. Which choices exist depends on the
+/// system ([`ALL`](Self::ALL)); every variant stays readable in a settings file from any system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchHotkey {
-    #[default]
     AltSpace,
     CtrlAltSpace,
     WinAltSpace,
+    /// Super+Space (Linux default).
+    SuperSpace,
+    /// Ctrl+Space (Linux alternative).
+    CtrlSpace,
+}
+impl Default for SearchHotkey {
+    /// Alt+Space on Windows. Not on Linux: GNOME and KDE use it for the window menu.
+    fn default() -> Self {
+        Self::ALL[0]
+    }
 }
 impl SearchHotkey {
-    /// Order of the entries in the settings dropdown.
-    pub const ALL: [SearchHotkey; 3] = [Self::AltSpace, Self::CtrlAltSpace, Self::WinAltSpace];
+    /// Choices on Windows, in the order of the settings dropdown (unchanged since 0.2).
+    pub const WINDOWS: [SearchHotkey; 3] = [Self::AltSpace, Self::CtrlAltSpace, Self::WinAltSpace];
+    /// Choices on Linux; the first one is the default.
+    pub const LINUX: [SearchHotkey; 5] = [
+        Self::SuperSpace,
+        Self::CtrlSpace,
+        Self::AltSpace,
+        Self::CtrlAltSpace,
+        Self::WinAltSpace,
+    ];
+    /// Order of the entries in the settings dropdown; the first one is the default.
+    #[cfg(target_os = "linux")]
+    pub const ALL: [SearchHotkey; 5] = Self::LINUX;
+    /// Order of the entries in the settings dropdown; the first one is the default.
+    #[cfg(not(target_os = "linux"))]
+    pub const ALL: [SearchHotkey; 3] = Self::WINDOWS;
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|h| *h == self).unwrap_or(0)
     }
@@ -108,13 +133,15 @@ impl SearchHotkey {
     }
     pub fn hotkey(self) -> Hotkey {
         let modifiers = match self {
-            Self::AltSpace => MOD_ALT,
-            Self::CtrlAltSpace => MOD_CONTROL | MOD_ALT,
-            Self::WinAltSpace => MOD_WIN | MOD_ALT,
+            Self::AltSpace => Modifiers::ALT,
+            Self::CtrlAltSpace => Modifiers::CTRL | Modifiers::ALT,
+            Self::WinAltSpace => Modifiers::SUPER | Modifiers::ALT,
+            Self::SuperSpace => Modifiers::SUPER,
+            Self::CtrlSpace => Modifiers::CTRL,
         };
         Hotkey {
             modifiers,
-            vk: VK_SPACE,
+            key: Key::Space,
         }
     }
 }
@@ -150,6 +177,18 @@ where
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
+/// Like [`lenient_enum`], and a choice outside [`SearchHotkey::ALL`] (a settings file from the
+/// other system) becomes the default.
+fn lenient_hotkey<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SearchHotkey, D::Error> {
+    let hotkey: SearchHotkey = lenient_enum(deserializer)?;
+    Ok(if SearchHotkey::ALL.contains(&hotkey) {
+        hotkey
+    } else {
+        SearchHotkey::default()
+    })
+}
 /// Valid hex colors are normalized to `#rrggbb`; everything else (also non-strings) becomes None.
 fn lenient_hex<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -163,6 +202,11 @@ fn lenient_hex<'de, D: serde::Deserializer<'de>>(
 fn lenient_u64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_u64().unwrap_or(0))
+}
+/// Only a real JSON `true`/`false` counts; everything else becomes `true` (default on).
+fn lenient_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(true))
 }
 /// Number of tabs in the panel; `last_tab` is always below this.
 pub const TAB_COUNT: u8 = 5;
@@ -193,8 +237,11 @@ pub struct Config {
     /// Tab that was open when the panel was last closed (0 = Audio).
     #[serde(deserialize_with = "lenient_tab")]
     pub last_tab: u8,
-    /// Global hotkey for NexSearch (default Alt+Space).
-    #[serde(deserialize_with = "lenient_enum")]
+    /// NexSearch (hotkey and search window) is on (default). Off releases the hotkey.
+    #[serde(deserialize_with = "lenient_true")]
+    pub search_enabled: bool,
+    /// Global hotkey for NexSearch (default Alt+Space on Windows, Super+Space on Linux).
+    #[serde(deserialize_with = "lenient_hotkey")]
     pub search_hotkey: SearchHotkey,
     /// Where the NexSearch window opens (default: vertically centered).
     #[serde(deserialize_with = "lenient_enum")]
@@ -216,6 +263,7 @@ impl Default for Config {
             linked_displays: false,
             autostart: false,
             last_tab: 0,
+            search_enabled: true,
             search_hotkey: SearchHotkey::default(),
             search_position: SearchPosition::default(),
             auto_update_check: true,
@@ -230,11 +278,106 @@ impl Config {
     }
 }
 /// Resolve on a background worker; no filesystem access occurs here.
+#[cfg(windows)]
 pub fn default_path() -> io::Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA fehlt"))?;
     Ok(PathBuf::from(base).join("NexPanel").join("settings.json"))
+}
+/// `$XDG_CONFIG_HOME/nexpanel/settings.json`, falling back to `~/.config`.
+/// Resolve on a background worker; no filesystem access occurs here.
+#[cfg(not(windows))]
+pub fn default_path() -> io::Result<PathBuf> {
+    xdg_config_path(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+/// Log directory: `%LOCALAPPDATA%\NexPanel\logs` next to `settings.json` on Windows,
+/// `$XDG_STATE_HOME/nexpanel/logs` (fallback `~/.local/state`) elsewhere.
+pub fn default_log_dir() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let settings = default_path()?;
+        settings
+            .parent()
+            .map(|dir| dir.join("logs"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Einstellungsordner fehlt"))
+    }
+    #[cfg(not(windows))]
+    {
+        xdg_state_log_dir(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+    }
+}
+/// XDG Base Directory spec: a variable that is empty or not an absolute path is ignored.
+#[cfg_attr(windows, allow(dead_code))]
+fn xdg_base(
+    xdg: Option<OsString>,
+    home: Option<OsString>,
+    fallback: &[&str],
+) -> io::Result<PathBuf> {
+    let absolute = |value: OsString| {
+        let path = PathBuf::from(value);
+        path.is_absolute().then_some(path)
+    };
+    if let Some(dir) = xdg.and_then(absolute) {
+        return Ok(dir);
+    }
+    let mut dir = home.and_then(absolute).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "weder XDG-Verzeichnis noch HOME gesetzt",
+        )
+    })?;
+    dir.extend(fallback);
+    Ok(dir)
+}
+/// `$XDG_CONFIG_HOME` (fallback `~/.config`), the parent of `nexpanel/` and `autostart/`.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn xdg_config_home(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    xdg_base(xdg, home, &[".config"])
+}
+/// `$XDG_DATA_HOME` (fallback `~/.local/share`): user data such as `applications/`.
+pub fn xdg_data_home(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    xdg_base(xdg, home, &[".local", "share"])
+}
+/// `$XDG_DATA_DIRS`: the system data directories in priority order. Entries that are not
+/// absolute paths are ignored; unset or empty gives the spec default `/usr/local/share:/usr/share`.
+pub fn xdg_data_dirs(xdg: Option<OsString>) -> Vec<PathBuf> {
+    let listed: Vec<PathBuf> = xdg
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default()
+        .split(':')
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .collect();
+    if listed.is_empty() {
+        return vec![
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ];
+    }
+    listed
+}
+/// `$XDG_RUNTIME_DIR` if it is an absolute path. The spec has no fallback for it; callers
+/// that need one must create a private directory themselves.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn xdg_runtime_dir(xdg: Option<OsString>) -> Option<PathBuf> {
+    xdg.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+#[cfg_attr(windows, allow(dead_code))]
+fn xdg_config_path(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    Ok(xdg_base(xdg, home, &[".config"])?
+        .join("nexpanel")
+        .join("settings.json"))
+}
+#[cfg_attr(windows, allow(dead_code))]
+fn xdg_state_log_dir(xdg: Option<OsString>, home: Option<OsString>) -> io::Result<PathBuf> {
+    Ok(xdg_base(xdg, home, &[".local", "state"])?
+        .join("nexpanel")
+        .join("logs"))
 }
 /// A malformed existing file is an error, never silently replaced.
 pub fn load(path: &Path) -> io::Result<Config> {
@@ -451,7 +594,7 @@ mod search_tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, br#"{"autostart":true}"#).unwrap();
         let config = load(&path).unwrap();
-        assert_eq!(config.search_hotkey, SearchHotkey::AltSpace);
+        assert_eq!(config.search_hotkey, SearchHotkey::default());
         assert_eq!(config.search_position, SearchPosition::Center);
     }
     #[test]
@@ -483,7 +626,7 @@ mod search_tests {
             )
             .unwrap();
             let config = load(&path).unwrap();
-            assert_eq!(config.search_hotkey, SearchHotkey::AltSpace, "{raw}");
+            assert_eq!(config.search_hotkey, SearchHotkey::default(), "{raw}");
             assert_eq!(config.search_position, SearchPosition::Center, "{raw}");
             assert!(config.autostart);
         }
@@ -496,8 +639,8 @@ mod search_tests {
         for p in SearchPosition::ALL {
             assert_eq!(SearchPosition::from_index(p.index() as i32), p);
         }
-        assert_eq!(SearchHotkey::from_index(-1), SearchHotkey::AltSpace);
-        assert_eq!(SearchHotkey::from_index(99), SearchHotkey::AltSpace);
+        assert_eq!(SearchHotkey::from_index(-1), SearchHotkey::default());
+        assert_eq!(SearchHotkey::from_index(99), SearchHotkey::default());
         assert_eq!(SearchPosition::from_index(7), SearchPosition::Center);
     }
     #[test]
@@ -506,13 +649,67 @@ mod search_tests {
             .iter()
             .map(|h| h.hotkey().label())
             .collect();
-        assert_eq!(labels[0], "Alt+Leertaste");
-        assert_eq!(labels[1], "Strg+Alt+Leertaste");
-        assert_eq!(labels[2], "Win+Alt+Leertaste");
         let mut sorted = labels.clone();
         sorted.sort();
         sorted.dedup();
-        assert_eq!(sorted.len(), 3);
+        assert_eq!(sorted.len(), SearchHotkey::ALL.len());
+        let windows: Vec<String> = SearchHotkey::WINDOWS
+            .iter()
+            .map(|h| h.hotkey().label_with("Win"))
+            .collect();
+        assert_eq!(
+            windows,
+            ["Alt+Leertaste", "Strg+Alt+Leertaste", "Win+Alt+Leertaste"]
+        );
+    }
+    #[test]
+    fn default_hotkey_is_the_first_choice_of_the_system() {
+        assert_eq!(SearchHotkey::default(), SearchHotkey::ALL[0]);
+        #[cfg(windows)]
+        assert_eq!(SearchHotkey::default(), SearchHotkey::AltSpace);
+        #[cfg(target_os = "linux")]
+        {
+            // Alt+Space is the window menu of GNOME and KDE (decision 7).
+            assert_eq!(SearchHotkey::default(), SearchHotkey::SuperSpace);
+            assert!(!SearchHotkey::LINUX[..2].contains(&SearchHotkey::AltSpace));
+            assert_eq!(SearchHotkey::LINUX.len(), SearchHotkey::ALL.len());
+        }
+    }
+    #[test]
+    fn every_choice_of_either_system_stays_readable() {
+        for (raw, expected) in [
+            ("alt_space", SearchHotkey::AltSpace),
+            ("ctrl_alt_space", SearchHotkey::CtrlAltSpace),
+            ("win_alt_space", SearchHotkey::WinAltSpace),
+        ] {
+            let config: Config =
+                serde_json::from_str(&format!(r#"{{"search_hotkey":"{raw}"}}"#)).unwrap();
+            assert_eq!(config.search_hotkey, expected, "{raw}");
+        }
+        // Linux-only choices: kept where they exist, the default where they do not.
+        for (raw, expected) in [
+            ("super_space", SearchHotkey::SuperSpace),
+            ("ctrl_space", SearchHotkey::CtrlSpace),
+        ] {
+            let config: Config =
+                serde_json::from_str(&format!(r#"{{"search_hotkey":"{raw}"}}"#)).unwrap();
+            let wanted = if SearchHotkey::ALL.contains(&expected) {
+                expected
+            } else {
+                SearchHotkey::default()
+            };
+            assert_eq!(config.search_hotkey, wanted, "{raw}");
+        }
+    }
+    #[test]
+    fn linux_hotkeys_use_super_and_ctrl_with_space() {
+        let super_space = SearchHotkey::SuperSpace.hotkey();
+        assert_eq!(super_space.modifiers, Modifiers::SUPER);
+        assert_eq!(super_space.key, Key::Space);
+        let ctrl_space = SearchHotkey::CtrlSpace.hotkey();
+        assert_eq!(ctrl_space.modifiers, Modifiers::CTRL);
+        assert_eq!(ctrl_space.label(), "Strg+Leertaste");
+        assert_eq!(super_space.label_with("Super"), "Super+Leertaste");
     }
 }
 #[cfg(test)]
@@ -570,5 +767,160 @@ mod update_tests {
             assert_eq!(config.last_update_check, 0, "{raw}");
             assert!(config.autostart);
         }
+    }
+
+    fn abs(parts: &[&str]) -> PathBuf {
+        let mut path = std::env::temp_dir();
+        path.extend(parts);
+        path
+    }
+
+    #[test]
+    fn xdg_data_home_prefers_xdg_data_home_or_local_share() {
+        let (data, home) = (abs(&["data"]), abs(&["home"]));
+        assert_eq!(
+            xdg_data_home(Some(data.clone().into()), Some(home.clone().into())).unwrap(),
+            data
+        );
+        for xdg in [None, Some(OsString::new()), Some("relative/dir".into())] {
+            assert_eq!(
+                xdg_data_home(xdg, Some(home.clone().into())).unwrap(),
+                home.join(".local").join("share")
+            );
+        }
+        assert!(xdg_data_home(None, None).is_err());
+    }
+
+    #[test]
+    fn xdg_data_dirs_default_when_unset_empty_or_unusable() {
+        let default = vec![
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ];
+        for xdg in [
+            None,
+            Some(OsString::new()),
+            Some("relative:also/relative".into()),
+        ] {
+            assert_eq!(xdg_data_dirs(xdg), default);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xdg_data_dirs_keeps_the_absolute_entries_in_order() {
+        assert_eq!(
+            xdg_data_dirs(Some("/a:rel:/b/c::/d".into())),
+            [
+                PathBuf::from("/a"),
+                PathBuf::from("/b/c"),
+                PathBuf::from("/d")
+            ]
+        );
+    }
+    #[test]
+    fn xdg_config_prefers_xdg_config_home() {
+        let xdg = abs(&["cfg"]);
+        let path = xdg_config_path(Some(xdg.clone().into()), Some(abs(&["home"]).into())).unwrap();
+        assert_eq!(path, xdg.join("nexpanel").join("settings.json"));
+    }
+
+    #[test]
+    fn xdg_config_falls_back_to_home_dot_config() {
+        let home = abs(&["home"]);
+        for xdg in [None, Some(OsString::new()), Some("relative/dir".into())] {
+            let path = xdg_config_path(xdg, Some(home.clone().into())).unwrap();
+            assert_eq!(
+                path,
+                home.join(".config").join("nexpanel").join("settings.json")
+            );
+        }
+    }
+
+    #[test]
+    fn xdg_state_log_dir_follows_xdg_state_home_or_local_state() {
+        let state = abs(&["state"]);
+        let home = abs(&["home"]);
+        assert_eq!(
+            xdg_state_log_dir(Some(state.clone().into()), Some(home.clone().into())).unwrap(),
+            state.join("nexpanel").join("logs")
+        );
+        assert_eq!(
+            xdg_state_log_dir(Some(OsString::new()), Some(home.clone().into())).unwrap(),
+            home.join(".local")
+                .join("state")
+                .join("nexpanel")
+                .join("logs")
+        );
+    }
+
+    #[test]
+    fn xdg_runtime_dir_needs_an_absolute_path() {
+        let dir = abs(&["run"]);
+        assert_eq!(xdg_runtime_dir(Some(dir.clone().into())), Some(dir));
+        for value in [None, Some(OsString::new()), Some("relative/run".into())] {
+            assert_eq!(xdg_runtime_dir(value), None);
+        }
+    }
+
+    #[test]
+    fn xdg_without_usable_base_is_not_found() {
+        for home in [None, Some(OsString::new()), Some("relative".into())] {
+            let error = xdg_config_path(None, home.clone()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(xdg_state_log_dir(None, home).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+    fn load_raw(raw: &str) -> Config {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, raw).unwrap();
+        load(&path).unwrap()
+    }
+    #[test]
+    fn search_enabled_defaults_to_true_for_default_and_old_files() {
+        assert!(Config::default().search_enabled);
+        assert!(load_raw(r#"{"autostart":true}"#).search_enabled);
+    }
+    #[test]
+    fn search_enabled_roundtrips_and_keeps_hotkey_and_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let config = Config {
+            search_enabled: false,
+            search_hotkey: SearchHotkey::WinAltSpace,
+            search_position: SearchPosition::Top,
+            ..Config::default()
+        };
+        save(&path, &config).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""search_enabled": false"#), "{text}");
+        assert_eq!(load(&path).unwrap(), config);
+    }
+    #[test]
+    fn invalid_search_enabled_becomes_true_and_other_values_survive() {
+        for raw in [
+            "\"false\"",
+            "0",
+            "1",
+            "null",
+            "[false]",
+            "{}",
+            "\"x\"",
+            "2.5",
+        ] {
+            let c = load_raw(&format!(
+                r#"{{"autostart":true,"accent":"green","search_enabled":{raw}}}"#
+            ));
+            assert!(c.search_enabled, "{raw}");
+            assert!(c.autostart && c.accent == Accent::Green, "{raw}");
+        }
+        assert!(!load_raw(r#"{"search_enabled":false}"#).search_enabled);
+        assert!(load_raw(r#"{"search_enabled":true}"#).search_enabled);
     }
 }

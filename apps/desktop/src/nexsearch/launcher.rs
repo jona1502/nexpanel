@@ -1,7 +1,8 @@
 //! App launcher provider: indexes Start menu shortcuts in a background thread
 //! and matches them by name prefix, word start or fuzzy subsequence.
 //!
-//! Sources: Start menu `.lnk` files and `shell:AppsFolder` (Store apps).
+//! Sources: Start menu `.lnk` files and `shell:AppsFolder` (Store apps) on Windows,
+//! `.desktop` files (`desktop_source`) on Linux.
 //! The `.lnk` file itself is launched (ShellExecute handles it), so no COM
 //! shortcut resolution is needed.
 
@@ -197,6 +198,19 @@ impl LauncherProvider {
             Box::new(super::appsfolder::AppsFolderSource),
             Box::new(StartMenuSource::from_env()),
         ]))
+    }
+
+    /// Launcher for the apps of this system: the `.desktop` entries of the XDG data directories
+    /// on Linux, [`start_menu`](Self::start_menu) elsewhere.
+    pub fn system_apps() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self::spawn(super::desktop_source::DesktopEntrySource::from_env())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self::start_menu()
+        }
     }
 
     /// Whether the background index is ready.
