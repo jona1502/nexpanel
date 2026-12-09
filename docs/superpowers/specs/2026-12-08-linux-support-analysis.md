@@ -638,6 +638,24 @@ Prüfbar: komplett auf Windows (Regressionen sichtbar im bestehenden Windows-Job
 Gesamtschätzung grob: Phase 1-3 etwa 1 Woche, Phase 4-5 etwa 2 Wochen, Phase 6-7 etwa 2-3 Wochen,
 Phase 8-9 etwa 1-2 Wochen. Das MVP (Tray, Panel, Audio, Backlight, NexSearch auf X11) liegt nach Phase 7.
 
+### Stand v1 (2026-12-09)
+
+Phasen 1 bis 7 und 9 sind auf `feat/linux-support` zusammengeführt, `main` (0.3.0) ist eingemergt. Die Ergebnisse der
+zuletzt eingeflossenen Phasen stehen in eigenen Dateien: `linux-phase6-results.md` (Audio über `libpulse`, folgt dem
+Standardgerät, keine Geräteliste), `linux-phase7-results.md` (Display: nur Laptop-Backlight über sysfs/logind, kein
+DDC/CI, kein Hotplug) und `linux-phase9-results.md` (Tarball, `.deb`, Release-Job, `.desktop` und Icons).
+
+- **Phase 8 ist nicht in v1:** keine GPU/VRAM-Anzeige, kein Wayland-Hotkey über das Portal, keine native
+  Wayland-Positionierung (v1 läuft immer über X11/XWayland, Entscheidung 1 und 4).
+- **Integration:** `libpulse-dev` steht in der apt-Liste von `ci.yml` und `release.yml` (Job `release-linux`);
+  `libpulse0` steht in `[package.metadata.deb] depends`. `services::audio` und `services::display` tragen kein
+  `allow(dead_code)` mehr. Autostart-Zustand aus `main` (`AutostartState`, Hinweis bei Sperre im Task-Manager) läuft
+  über `Autostart::state()`; die Linux-Backends nutzen den Standard (An/Aus).
+- **Offene Handtests (nichts davon lief bisher auf echtem Linux, nur Cross-Check/Clippy und die plattformneutralen
+  Tests):** Audio (Phase 6, Punkte 1 bis 4 dort), Backlight auf einem Laptop (Phase 7, Punkt 6), Tarball und `.deb`
+  auf Ubuntu 24.04 sowie das Banner-Icon (Phase 9, Handtests), außerdem Tray unter GNOME/KDE und Hotkey/Popup-Position
+  auf X11 und unter XWayland (Ergebnisse Phase 4 und 5). Die Linux-Rust-Tests laufen erst im CI-Job `desktop-linux`.
+
 ## 4. Offene Entscheidungen (mit Empfehlung)
 
 | # | Frage | Empfehlung |
