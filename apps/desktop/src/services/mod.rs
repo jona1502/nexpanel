@@ -94,7 +94,6 @@ pub enum AudioCommand {
 // Pure logic is shared; its only callers are the Windows backends until the Linux ones land.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod audio;
-// Pure logic is shared; its only callers are the Windows backends until the Linux ones land.
-#[cfg_attr(not(windows), allow(dead_code))]
+// Windows and Linux have a backend; the Windows-only DDC helpers carry their own allow.
 pub mod display;
 pub mod system;
