@@ -168,13 +168,13 @@ fn recompute<T>(group: &mut Group<T>) {
 /// Something that can report the current linear peak (0..=1) of one audio session.
 /// Native sessions read `IAudioMeterInformation` (Linux: the peak of a record stream); tests use
 /// mocks.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 trait PeakSource {
     /// `None` when the session has no meter or it cannot be read right now.
     fn peak(&self) -> Option<f32>;
 }
 /// Raw peak per app row: the maximum over all sessions of the app.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn group_peaks<T: PeakSource>(groups: &[Group<T>]) -> Vec<(String, f32)> {
     groups
         .iter()
@@ -524,7 +524,10 @@ fn run_batch<B>(
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod native;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod native;
+#[cfg(not(any(windows, target_os = "linux")))]
 #[path = "stub.rs"]
 mod native;
 // Pure logic of the PulseAudio backend; built everywhere so its tests run on every system.

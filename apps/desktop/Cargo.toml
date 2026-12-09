@@ -41,6 +41,10 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 # Desktop notifications (`org.freedesktop.Notifications`) and the logind resume signal over
 # D-Bus; the same zbus the accessibility backend and ksni use, in its blocking flavour.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# PulseAudio client (PipeWire answers the same protocol through pipewire-pulse) for the audio tab:
+# default output device, per-app stream volumes and peak meters. Links `libpulse` (dlopen is not
+# offered); the threaded mainloop and context are used from the audio worker thread only.
+libpulse-binding = "2"
 
 [build-dependencies]
 slint-build = "=1.18.1"
