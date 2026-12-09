@@ -112,12 +112,12 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      # Same build libraries as the `desktop-linux` job in ci.yml; desktop-file-utils validates the
+      # Same build libraries as the `desktop-linux` job in ci.yml (libpulse-dev: audio); desktop-file-utils validates the
       # launcher entry in test-package-linux.sh.
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libxkbcommon-dev libx11-dev libxcb1-dev libwayland-dev desktop-file-utils
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libxkbcommon-dev libx11-dev libxcb1-dev libwayland-dev libpulse-dev desktop-file-utils
       - name: Install Rust 1.96.1
         run: rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu
       - name: Build release binary
