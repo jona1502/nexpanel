@@ -154,6 +154,7 @@ fn apply_group<T>(
 }
 
 /// Recompute the aggregated row of a group after member volumes changed in place.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn recompute<T>(group: &mut Group<T>) {
     group.row.volume = group
         .members
@@ -165,7 +166,8 @@ fn recompute<T>(group: &mut Group<T>) {
 }
 
 /// Something that can report the current linear peak (0..=1) of one audio session.
-/// Native sessions read `IAudioMeterInformation`; tests use mocks.
+/// Native sessions read `IAudioMeterInformation` (Linux: the peak of a record stream); tests use
+/// mocks.
 #[cfg_attr(not(windows), allow(dead_code))]
 trait PeakSource {
     /// `None` when the session has no meter or it cannot be read right now.
@@ -446,6 +448,7 @@ fn worker(
             // Start from silence on every (re)start; the UI clears its bars on stop.
             meter.reset();
             next_sample = Instant::now();
+            backend.set_metering(metering);
         }
         if metering
             && Instant::now() >= next_sample
@@ -524,6 +527,9 @@ mod native;
 #[cfg(not(windows))]
 #[path = "stub.rs"]
 mod native;
+// Pure logic of the PulseAudio backend; built everywhere so its tests run on every system.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod pulse;
 #[cfg(test)]
 mod tests {
     use super::*;
