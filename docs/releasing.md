@@ -19,6 +19,30 @@ Releases entstehen über den Workflow `.github/workflows/release.yml` (Windows, 
    Beide Werte müssen übereinstimmen.
 9. Entwurf veröffentlichen („Publish release“).
 
+## Linux-Pakete
+
+Derselbe Workflow hat einen zweiten Job `release-linux` (Ubuntu 22.04, glibc 2.35, Rust 1.96.1). Er läuft nach dem Windows-Job (`needs: release`), prüft ebenfalls, dass der Tag zur Version in `apps/desktop/Cargo.toml` passt, baut `nexpanel` im Release-Modus und hängt vier Dateien an das vom Windows-Job angelegte Release (Entwurf oder veröffentlicht): Er ändert keinen Windows-Anhang. Die Release-Notizen bekommen einen Abschnitt „Linux“ (Marker `<!-- linux-packages -->`, wird nur einmal angehängt).
+
+| Anhang | Inhalt |
+|---|---|
+| `nexpanel-X.Y.Z-linux-x86_64.tar.gz` | Von `scripts/package-linux.sh`: ein Ordner `nexpanel-X.Y.Z-linux-x86_64/` mit `nexpanel`, `install.sh`, `uninstall.sh`, `share/` (Startmenü-Eintrag, Icons), `README.md`, `THIRD-PARTY-NOTICES.md`, `VERSION.txt` |
+| `nexpanel-X.Y.Z-linux-x86_64.tar.gz.sha256` | `sha256sum`-Ausgabe (`<sha256-hex>  <Dateiname>`) |
+| `nexpanel_X.Y.Z-1_amd64.deb` | Von `cargo deb` (Metadaten in `[package.metadata.deb]` in `apps/desktop/Cargo.toml`) |
+| `nexpanel_X.Y.Z-1_amd64.deb.sha256` | `sha256sum`-Ausgabe |
+
+Der Windows-Updater sucht nur `nexpanel-X.Y.Z-windows-x64.zip` und `.zip.sha256` (`update/release.rs`); kein Linux-Name passt, ein Test (`linux_assets_never_match_the_windows_package`) hält das fest. Unter Linux gibt es in v1 keinen Updater (`platform::UI.updater` ist `false`: keine Einstellungskarte, kein Worker). Wer die Linux-Dateinamen ändert, prüft diesen Test und `scripts/package-linux.sh`.
+
+Lokal (nur unter Linux x86_64; braucht GNU tar, `pwsh` für die Lizenzliste und die Build-Pakete aus `.github/workflows/ci.yml`):
+
+```sh
+./scripts/package-linux.sh              # baut mit cargo und packt dist/nexpanel-<Version>-linux-x86_64.tar.gz
+./scripts/test-package-linux.sh         # installiert/deinstalliert in einem isolierten HOME
+cargo install cargo-deb --locked --version '^3'
+cargo deb -p nexpanel --no-build --output dist/    # nach package-linux.sh (liefert dist/linux/THIRD-PARTY-NOTICES.md)
+```
+
+Der CI-Job `package-linux` (`ci.yml`) macht dasselbe als Trockenlauf ohne Release-Build (eine Kopie von `/bin/true` ersetzt die Binärdatei) und fängt Fehler in den Skripten und in den `cargo-deb`-Metadaten vor dem Tag ab. Beim Hinzufügen einer Laufzeitbibliothek (z. B. `libpulse0` für Audio) die Liste `depends` in `apps/desktop/Cargo.toml` ergänzen und die Zeile in `packaging/linux/README.md` („Voraussetzungen“) anpassen. Icons: `python scripts/gen-linux-icons.py` erzeugt die PNGs aus der SVG-Quelle (`--tray` auch `assets/tray-48.png` und `tray-64.png`).
+
 ## Vor dem ersten öffentlichen Release
 
 - [ ] Lizenz von NexPanel gewählt (`LICENSE`-Datei, siehe `docs/licensing.md`).
