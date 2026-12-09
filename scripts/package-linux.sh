@@ -10,7 +10,8 @@
 # The tarball unpacks into one folder, nexpanel-<version>-linux-x86_64/, with the binary,
 # install.sh, uninstall.sh, share/ (launcher entry and icons), README.md, THIRD-PARTY-NOTICES.md and
 # VERSION.txt. The notices and VERSION.txt are also left in dist/linux/ for `cargo deb`.
-# The asset names never contain "windows-x64", so the Windows updater (update/release.rs) ignores them.
+# The asset names never contain the Windows package name, so the Windows updater ignores them
+# (update/release.rs, test linux_assets_never_match_the_windows_package).
 set -eu
 
 die() {
