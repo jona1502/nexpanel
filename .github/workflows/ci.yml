@@ -79,3 +79,46 @@ jobs:
         run: npm run check
       - name: Build website
         run: npm run build
+
+  # Dry run of the Linux packages without a release build: a copy of /bin/true stands in for the
+  # binary (a real ELF, so dpkg-shlibdeps works), the notices are a stub. Catches errors in the
+  # tarball scripts and in the `[package.metadata.deb]` section of apps/desktop/Cargo.toml before a
+  # tag does. The real build and the install check run in release.yml.
+  package-linux:
+    name: Linux packaging (dry run)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install desktop-file-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: Check shell scripts
+        run: |
+          for script in scripts/package-linux.sh scripts/test-package-linux.sh apps/desktop/packaging/linux/install.sh apps/desktop/packaging/linux/uninstall.sh; do
+            sh -n "$script"
+          done
+          desktop-file-validate apps/desktop/packaging/linux/nexpanel.desktop
+      - name: Install Rust 1.96.1
+        run: rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked --version '^3'
+      - name: Package tarball with a stand-in binary and test it
+        run: |
+          mkdir -p target/release dist
+          cp /bin/true target/release/nexpanel
+          printf '# THIRD-PARTY-NOTICES (dry run)\n' > dist/notices-stub.md
+          ./scripts/package-linux.sh --skip-build --notices dist/notices-stub.md
+          ./scripts/test-package-linux.sh
+      - name: Build .deb from the stand-in binary
+        run: |
+          cargo deb -p nexpanel --no-build --no-strip --output dist/
+          set -- dist/nexpanel_*_amd64.deb
+          if [ $# -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::Genau ein dist/nexpanel_*_amd64.deb erwartet."
+            exit 1
+          fi
+          dpkg-deb --info "$1"
+          dpkg-deb --contents "$1"
+          depends=$(dpkg-deb --field "$1" Depends)
+          case $depends in *libpulse0*) ;; *) echo "::error::libpulse0 fehlt in Depends: $depends"; exit 1 ;; esac
