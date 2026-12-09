@@ -18,6 +18,7 @@ fn percentage(min: u32, max: u32, value: u32) -> u8 {
     ((u64::from(value.clamp(min, max) - min) * 100 + u64::from(max - min) / 2)
         / u64::from(max - min)) as u8
 }
+#[cfg_attr(not(windows), allow(dead_code))]
 fn identity(value: &str) -> String {
     let s = value
         .trim_start_matches(r"\\?\")
@@ -233,6 +234,7 @@ fn run(rx: Receiver<DisplayCommand>, out: Sender<DisplaySnapshot>) {
 }
 /// Result of a successful DDC/CI brightness probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum Probe {
     /// `GetMonitorBrightness` (high-level API) answered with a usable range.
     High { min: u32, current: u32, max: u32 },
@@ -242,6 +244,7 @@ pub(crate) enum Probe {
 /// Probe order: high-level first, VCP 0x10 only when the high-level result is missing or has no
 /// range. Deliberately independent of `GetMonitorCapabilities` flags: many monitors omit
 /// `MC_CAPS_BRIGHTNESS` although brightness works.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn choose_probe(
     high: Option<(u32, u32, u32)>,
     vcp: impl FnOnce() -> Option<(u32, u32)>,
@@ -254,6 +257,7 @@ pub(crate) fn choose_probe(
         .map(|(current, max)| Probe::Vcp { current, max })
 }
 /// Runs `f` up to `attempts` times (transient DDC/CI failures right after wake or hotplug).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn retry<T>(
     attempts: u32,
     mut pause: impl FnMut(),
@@ -270,6 +274,7 @@ pub(crate) fn retry<T>(
     None
 }
 /// Row status for a probe result.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn probe_status(probe: Option<Probe>) -> &'static str {
     match probe {
         Some(_) => "DDC/CI",
@@ -277,6 +282,7 @@ pub(crate) fn probe_status(probe: Option<Probe>) -> &'static str {
     }
 }
 /// High-level write first; on failure the raw VCP write. `vcp_only` skips the high-level call.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn write_with_fallback(
     vcp_only: bool,
     high: impl FnOnce() -> bool,
@@ -287,9 +293,15 @@ pub(crate) fn write_with_fallback(
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod native;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod native;
+#[cfg(not(any(windows, target_os = "linux")))]
 #[path = "stub.rs"]
 mod native;
+// Pure sysfs/backlight logic; tested on every system against a fake directory.
+#[cfg(any(target_os = "linux", test))]
+mod backlight;
 #[cfg(test)]
 mod tests {
     use super::*;

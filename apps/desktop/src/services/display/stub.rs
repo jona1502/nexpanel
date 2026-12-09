@@ -8,7 +8,7 @@ impl Backend {
         Self {
             snapshot: DisplaySnapshot {
                 devices: vec![],
-                status: "Monitorsteuerung benötigt Windows".into(),
+                status: "Monitorsteuerung benötigt Windows oder Linux".into(),
             },
         }
     }
