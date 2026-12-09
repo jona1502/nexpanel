@@ -32,7 +32,7 @@ Derselbe Workflow hat einen zweiten Job `release-linux` (Ubuntu 22.04, glibc 2.3
 | `nexpanel_X.Y.Z-1_amd64.deb` | Von `cargo deb` (Metadaten in `[package.metadata.deb]` in `apps/desktop/Cargo.toml`) |
 | `nexpanel_X.Y.Z-1_amd64.deb.sha256` | `sha256sum`-Ausgabe |
 
-Der Windows-Updater sucht nur `nexpanel-X.Y.Z-windows-x64.zip` und `.zip.sha256` (`update/release.rs`); kein Linux-Name passt, ein Test (`linux_assets_never_match_the_windows_package`) hält das fest. Unter Linux gibt es in v1 keinen Updater (`platform::UI.updater` ist `false`: keine Einstellungskarte, kein Worker). Wer die Linux-Dateinamen ändert, prüft diesen Test und `scripts/package-linux.sh`.
+Der Windows-Updater sucht nur `nexpanel-X.Y.Z-windows-x64-setup.exe` und `nexpanel-X.Y.Z-windows-x64-setup.exe.sha256` (`update/release.rs`); kein Linux-Name passt, ein Test (`linux_assets_never_match_the_windows_package`) hält das fest. Unter Linux gibt es in v1 keinen Updater (`platform::UI.updater` ist `false`: keine Einstellungskarte, kein Worker). Wer die Linux-Dateinamen ändert, prüft diesen Test und `scripts/package-linux.sh`.
 
 Lokal (nur unter Linux x86_64; braucht GNU tar, `pwsh` für die Lizenzliste und die Build-Pakete aus `.github/workflows/ci.yml`):
 
